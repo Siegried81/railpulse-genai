@@ -13,7 +13,7 @@ order when it can't.
 - **Stack:** Python, SQLite, Streamlit, FastAPI, LLM via Groq, SambaNova or OpenRouter (free tiers), DeepSeek (paid API) or Ollama (local)
 - **Data source:** exported from my RailPulse Power BI dashboard (Sprint 3), itself fed by my Azure ingestion pipeline (Sprint 2)
 - **Power BI dashboard:** [`powerbi/railpulse.pbix`](powerbi/railpulse.pbix), the same 99,014 stop events as the SQLite database, with Explorer and Station Drill-down pages (slicers, category → route → station and day → hour drill-downs). Source project, queries and data: [railpulse_power-bi](https://github.com/Siegried81/railpulse_power-bi)
-- **Live demo:** [Streamlit](https://railpulse-genai.streamlit.app/) · [Render](https://railpulse-genai-1.onrender.com/). Both are free tier, so the first request after a quiet spell takes about 50 s while the app wakes up.
+- **Live demo:** chat on [Streamlit](https://railpulse-genai.streamlit.app/) or [Render](https://railpulse-genai-1.onrender.com/), HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs) (`/ask` needs a key). Free tier: the first request after a quiet spell takes about 50 s.
 
 ## Features
 
@@ -25,7 +25,7 @@ order when it can't.
 - **Safety guardrails.** Only one `SELECT` gets through. Write keywords, comments, SQLite internals and a few dangerous functions are blocked, every table after `FROM`/`JOIN` must be one of the five real tables, and every quoted column must exist in a table the query reads. The connection itself is read-only, with a 5 s budget and a 500-row cap.
 - **No invented figures.** Every number in an answer must appear in the question or in the result rows the model was shown. The SQL is not counted as evidence: a `/ 60.0` in the query does not make "60 minutes" true. An answer that fails is regenerated, and if it still fails the UI says which figures could not be checked.
 - **Minutes, not seconds.** Delays are stored in seconds and converted to minutes in Python before anyone, the model included, sees them.
-- **Several LLM providers, one switch.** `LLM_PROVIDER` picks Groq, SambaNova, DeepSeek, OpenRouter or Ollama with no code change. In `auto` mode the Groq keys rotate on a rate limit, a cut-off or malformed answer moves on to the next provider, and every answer records which provider and model wrote it.
+- **Several LLM providers, one switch.** `LLM_PROVIDER` picks Groq, SambaNova, DeepSeek, OpenRouter or Ollama with no code change. In `auto` mode a rate-limited, cut-off or malformed answer moves on to the next provider, and every answer records which provider and model wrote it.
 - **Audit log.** `query_audit.log` gets one line per query (run, blocked or timed out) and one per LLM call, with provider, model, a hash of the prompt, latency, token counts and outcome. Prompt text is not logged.
 - **Chat UI.** Example questions in the sidebar, SQL and CSV export on every answer, an SNCB-inspired navy and grey theme.
 - **Weekly executive brief.** `scripts/generate_weekly_report.py` computes the week's top delay anomalies, on-time rate and worst station in SQL, then has the LLM write a Markdown brief in `reports/`. The same figure check applies; a brief that fails it is not written.
@@ -87,14 +87,10 @@ You need at least one key (or a local Ollama) before the app can answer anything
 ```
 LLM_PROVIDER=groq
 GROQ_API_KEY=your_key_here
-GROQ_API_KEY_2=optional_second_key
 GROQ_MODEL=openai/gpt-oss-120b
 ```
 One Text-to-SQL prompt is about 3.7K tokens (3,732 to 3,747 measured). Groq's free tier caps
 `gpt-oss-120b` at 8K tokens a minute and 200,000 tokens a day, which is about 50 questions a day.
-The daily cap applies to the whole Groq account, not to each key: extra keys `GROQ_API_KEY_2`,
-`_3`, … (numbered without gaps) are rotated through on a rate limit, but they only add capacity
-when they come from different accounts.
 
 **Auto (Groq, then SambaNova, DeepSeek, OpenRouter, Ollama)**
 ```
@@ -158,9 +154,12 @@ does not include the API.
 
 ## Deployment
 
-Live off `main` on [Streamlit Community Cloud](https://railpulse-genai.streamlit.app/) and [Render](https://railpulse-genai-1.onrender.com/), both free tier. On Render it runs as a **Python** service, not from the `Dockerfile`: that image pins Streamlit to 8501 and Render serves on `$PORT`. Keys live in each platform's dashboard, never in the repo. The app is open to anyone with the link, so it spends my Groq quota. The HTTP API above isn't deployed there, so `RAILPULSE_API_KEY` has nothing to guard on these demos.
+Live off `main`, free tier:
 
-The full walkthrough (exact start command, the Docker trap, what that API key really does, why the same average used to print different decimals) is in [`docs/deep-dive.md`](docs/deep-dive.md).
+- chat UI on [Streamlit Community Cloud](https://railpulse-genai.streamlit.app/) and [Render](https://railpulse-genai-1.onrender.com/), open to anyone with the link
+- HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs), where `/ask` needs an `X-API-Key`
+
+Keys live in each platform's dashboard, never in the repo. Start commands, environment variables and what the key protects: [`docs/deep-dive.md`](docs/deep-dive.md).
 
 GitHub Actions runs ruff and the test suite on every push. `publish.yml` runs that same job first and only builds and pushes the Docker image when it passes.
 
