@@ -32,5 +32,5 @@ way, and it will be revoked rather than merely deleted.
   column check.
 - In scope: any query that writes, reads a table outside the schema, runs
   unbounded, or returns a figure the rows do not contain.
-- Keys: `GROQ_API_KEY*`, `SAMBANOVA_API_KEY`, `DEEPSEEK_API_KEY`,
+- Keys: `GROQ_API_KEY`, `SAMBANOVA_API_KEY`, `DEEPSEEK_API_KEY`,
   `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`; none is needed with a local Ollama.
