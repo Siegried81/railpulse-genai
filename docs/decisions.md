@@ -36,8 +36,11 @@ The consultant gets floats rounded to 2 decimals, or 3 significant digits below 
 ## 2026-09-30: figures in answers must come from the data
 
 `ungrounded_figures()` checks every number in an LLM answer against the question and the result rows,
-including derived figures in words ("one in four"). A failing answer is regenerated, then shown with a
-warning.
+including derived figures in words ("one in four"). Two exceptions: clock times ("16:00") are skipped,
+and 0, 1, 2, 5, 15 and 100 are always allowed (the severity band limits, plain counting, "100%").
+A failing answer is regenerated. If it still fails, the Streamlit page shows it with a warning, while
+`/ask` returns the answer unchanged and the figures in a separate `ungrounded` list: an API client has
+to show that list itself.
 
 ## 2026-09-30: record which model answered
 
@@ -53,7 +56,7 @@ after 5 s and return at most 500 rows.
 
 ## 2026-10-14: `Hour` is the timetable hour
 
-`Hour` comes from the timetable time (`scheduled_time - delay_seconds`), so a late train stays in its own hour.
+In the export, `scheduled_time` moves with the delay. `scripts/build_database.py` subtracts `delay_seconds` from it once, at load, and stores the result as `scheduled_time`. `Hour` comes from that timetable time, so a late train stays in its own hour. The stored `scheduled_time` is already the timetable time: don't subtract the delay again.
 
 ## 2026-11-02: free Groq first
 
@@ -68,7 +71,7 @@ Both call `app/engine.py::answer_question`. The API (`api/main.py`) returns 503 
 ## 2026-11-04: API key and rate limit
 
 `/ask` and `/api/config` need `X-API-Key` when `RAILPULSE_API_KEY` is set, and
-`RAILPULSE_RATE_LIMIT_PER_MINUTE` caps each caller. `/api/health` stays open. The limit lives in memory,
+`RAILPULSE_RATE_LIMIT_PER_MINUTE` caps requests per client IP, so callers behind one address share it. `/api/health` stays open. The limit lives in memory,
 which is fine for one worker.
 
 **Revisit if** the API runs on several workers or instances.
