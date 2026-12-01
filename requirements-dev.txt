@@ -4,7 +4,7 @@ pytest
 # fastapi.testclient needs httpx and bare fastapi doesn't pull it in, so a fresh CI
 # install failed at collection. Pinned to the dev venv's version. starlette now
 # prefers httpx2; the deprecation warning is harmless here.
-httpx==0.28.1
+httpx==0.29.0
 
 # Lint (rules in ruff.toml) and the coverage floor CI enforces.
 ruff==0.17.6
