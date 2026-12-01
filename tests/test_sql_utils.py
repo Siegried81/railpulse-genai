@@ -143,6 +143,16 @@ def test_count_of_a_subset_in_words_is_flagged():
     assert ungrounded_figures("Nivelles is one of the stations to watch.", src) == []
 
 
+def test_bare_number_word_is_a_known_gap():
+    # Documented limit (docs/decisions.md): only digits and the derived
+    # phrasings are read, so "seven" passes where "7" is flagged. If this
+    # starts failing, the check got stronger: update the docs that call it
+    # a heuristic with this gap.
+    src = _source([{"avg": 3.2}])
+    assert ungrounded_figures("Trains were 7 minutes late.", src) == ["7"]
+    assert ungrounded_figures("Trains were seven minutes late.", src) == []
+
+
 def test_upper_case_seconds_column_is_renamed_to_minutes():
     # The match is case-insensitive, so the rename must be too: the value was
     # converted but the name stayed "...SECONDS", a 5-minute delay read as 5 s.

@@ -168,13 +168,14 @@ def ungrounded_figures(answer: str, source_text: str) -> list[str]:
     answer must match a number in source_text up to
     the answer's own rounding -- "4.4" matches 4.43, "2,520" matches 2520 --
     and derived phrasings in words are flagged outright. An empty list means
-    the answer is grounded.
+    nothing was caught, not that the answer is verified: this is a heuristic.
 
     source_text is the evidence, not necessarily the whole prompt: for the
     consultant it is consultant_grounding_source(), which leaves the SQL out.
     Known limits: a whole number matches anything within 0.5 ("5" passes
-    for 4.6), and a date is checked as separate numbers, so "2026-08-06"
-    passes when 2026, 8 and 6 each appear somewhere in the source.
+    for 4.6), a date is checked as separate numbers, so "2026-08-06"
+    passes when 2026, 8 and 6 each appear somewhere in the source, and a bare
+    number word ("seven minutes") is not read as a number at all.
     """
     allowed = [_to_float(n) for n in _NUMBER.findall(source_text)]
     allowed.extend(_ALWAYS_ALLOWED)

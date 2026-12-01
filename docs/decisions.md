@@ -38,6 +38,9 @@ The consultant gets floats rounded to 2 decimals, or 3 significant digits below 
 `ungrounded_figures()` checks every number in an LLM answer against the question and the result rows,
 including derived figures in words ("one in four"). Two exceptions: clock times ("16:00") are skipped,
 and 0, 1, 2, 5, 15 and 100 are always allowed (the severity band limits, plain counting, "100%").
+The check is a heuristic, not a proof. It reads digits and a list of derived phrasings, so a bare
+number word ("seven minutes late") goes through unchecked, and an empty `ungrounded` list means
+nothing was caught, not that the answer is verified.
 A failing answer is regenerated. If it still fails, the Streamlit page shows it with a warning, while
 `/ask` returns the answer unchanged and the figures in a separate `ungrounded` list: an API client has
 to show that list itself.
@@ -71,7 +74,7 @@ Both call `app/engine.py::answer_question`. The API (`api/main.py`) returns 503 
 ## 2026-11-04: API key and rate limit
 
 `/ask` and `/api/config` need `X-API-Key` when `RAILPULSE_API_KEY` is set, and
-`RAILPULSE_RATE_LIMIT_PER_MINUTE` caps requests per client IP, so callers behind one address share it. `/api/health` stays open. The limit lives in memory,
+`RAILPULSE_RATE_LIMIT_PER_MINUTE` caps requests per client IP, so callers behind one address share it (behind a proxy, one counter for all: see 2026-12-01). `/api/health` stays open. The limit lives in memory,
 which is fine for one worker.
 
 **Revisit if** the API runs on several workers or instances.
@@ -105,3 +108,22 @@ The chat UI runs on `railpulse-genai-1`, the API on `railpulse-genai-api` (key a
 both free tier. Details in `docs/deep-dive.md`.
 
 **Revisit if** nothing calls the API (then suspend it).
+
+## 2026-12-01: on Render the rate limit is one shared counter
+
+Every request that carries `X-Forwarded-For` is counted under one shared key (`_rate_key()` in
+`api/main.py`). Observed in the Render logs on 2026-12-01: public requests reach uvicorn from a
+local proxy at `127.0.0.1` (health checks come from 10.216.x.x), and uvicorn trusts `127.0.0.1` by
+default. A request sent with `X-Forwarded-For: 1.2.3.4` was logged as `1.2.3.4`. Uvicorn takes the
+rightmost address it doesn't trust, so Render's proxy had not added the real client IP after the
+client's value, and no uvicorn flag can recover it. Keying on the reported address let any client
+pick its own counter.
+
+The start command also adds `--no-proxy-headers`, so the logs show `127.0.0.1` instead of an address
+the client chose. The limit doesn't rely on that flag: it lives in the dashboard, not the repo.
+
+So the 30 requests a minute cover all clients together: one caller with the key can use them all
+and the others get 429 until the window clears. Accepted for a demo API behind one key. Keying on
+the key instead of the IP wouldn't help, since every caller shares the same key.
+
+**Revisit if** the API needs a limit per client: find which header Render puts the real IP in first.
