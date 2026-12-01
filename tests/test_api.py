@@ -240,7 +240,7 @@ def test_rate_limit_store_is_swept_of_idle_clients(monkeypatch, _reset_rate_limi
     monkeypatch.setattr(api, "_rate_calls", 949)
 
     def _request(ip):
-        return SimpleNamespace(client=SimpleNamespace(host=ip))
+        return SimpleNamespace(client=SimpleNamespace(host=ip), headers={})
 
     for i in range(50):
         api.rate_limit(_request(f"10.0.0.{i}"))
@@ -249,3 +249,51 @@ def test_rate_limit_store_is_swept_of_idle_clients(monkeypatch, _reset_rate_limi
     clock[0] += api._RATE_WINDOW_SECONDS + 1
     api.rate_limit(_request("10.0.1.1"))
     assert len(api._rate_hits) <= 1
+
+
+def _render_start_command_params() -> dict:
+    """Parse the API start command from docs/deep-dive.md with uvicorn's own CLI.
+
+    The real command lives in the Render dashboard, not in the repo, so this
+    guards the documented command only: a dashboard edit goes unseen.
+    """
+    import re
+    import shlex
+    from pathlib import Path
+
+    from uvicorn.main import main as uvicorn_cli
+
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "deep-dive.md").read_text(encoding="utf-8")
+    match = re.search(r"`python -m uvicorn (api\.main:app[^`]*)`", doc)
+    assert match, "docs/deep-dive.md must give the API start command"
+    args = shlex.split(match.group(1).replace("$PORT", "10000"))
+    return uvicorn_cli.make_context("uvicorn", args).params
+
+
+def test_render_start_command_ignores_forwarded_for():
+    # On Render public requests reach uvicorn from a local proxy at 127.0.0.1,
+    # which uvicorn trusts by default: a request sent with
+    # "X-Forwarded-For: 1.2.3.4" was logged as 1.2.3.4, so a client chose its
+    # own rate-limit key. With proxy headers off, uvicorn never reads the header.
+    assert _render_start_command_params()["proxy_headers"] is False
+
+
+def test_forwarded_for_cannot_pick_its_own_rate_limit_key(monkeypatch, _reset_rate_limit):
+    """Uvicorn's proxy middleware copies X-Forwarded-For into request.client
+    when it trusts the peer (by default 127.0.0.1, where Render's proxy sits).
+    Wrapped here with trust for every peer, a client that changes the header on
+    each call must still hit the cap: the limit can't depend on a start flag."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    monkeypatch.setattr(config, "API_KEY", "")
+    monkeypatch.setattr(config, "RATE_LIMIT_PER_MINUTE", 3)
+    monkeypatch.setattr(api, "answer_question", lambda q: _result())
+    proxied = TestClient(ProxyHeadersMiddleware(api.app, trusted_hosts="*"))
+    codes = [
+        proxied.post(
+            "/ask", json={"question": "Delays at Gouvy?"},
+            headers={"X-Forwarded-For": f"1.2.3.{i}"},
+        ).status_code
+        for i in range(4)
+    ]
+    assert codes == [200, 200, 200, 429]

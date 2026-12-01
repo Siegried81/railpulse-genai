@@ -23,7 +23,8 @@ Run with:
 
 Protection (off by default, for a public deploy): set RAILPULSE_API_KEY and
 callers must send `X-API-Key`; set RAILPULSE_RATE_LIMIT_PER_MINUTE to cap
-requests per client IP. /api/health stays open for a platform health check.
+requests per client IP (on Render, one counter for every caller: see
+docs/deep-dive.md). /api/health stays open for a platform health check.
 """
 
 from __future__ import annotations
@@ -43,7 +44,10 @@ app = FastAPI(title="RailPulse AI API", version="1.0")
 
 
 # ---- API protection (off by default; configured in app/config.py) -----------
-# In-memory sliding-window rate limit, keyed by client IP. Enough for one
+# In-memory sliding-window rate limit, keyed by the client IP, except that
+# every request carrying X-Forwarded-For shares one key (see _rate_key). On
+# Render every public request carries it, so all callers share one counter
+# whatever uvicorn's proxy flags are. Enough for one
 # uvicorn worker (the Render free tier); behind several workers or instances it
 # would need a shared store (e.g. Redis) and a library like slowapi -- noted in
 # docs/decisions.md. The key check and the limit are both off unless their env
@@ -89,6 +93,20 @@ def _sweep_rate_hits(now: float) -> None:
         del _rate_hits[ip]
 
 
+def _rate_key(request: Request) -> str:
+    """The key a request is counted under.
+
+    Every request that carries X-Forwarded-For shares one key. The client can
+    write that header, and when uvicorn trusts the peer (127.0.0.1 by default,
+    which is where Render's proxy connects from) it copies a value from it into
+    request.client. Keying on either would let a client pick its own counter.
+    Without the header, the connecting address is the key.
+    """
+    if request.headers.get("x-forwarded-for") is not None:
+        return "forwarded"
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit(request: Request) -> None:
     """Cap requests per client IP per minute when RATE_LIMIT_PER_MINUTE > 0.
 
@@ -102,7 +120,7 @@ def rate_limit(request: Request) -> None:
     limit = config.RATE_LIMIT_PER_MINUTE
     if limit <= 0:
         return
-    ip = request.client.host if request.client else "unknown"
+    ip = _rate_key(request)
     now = time.monotonic()
     hits = _rate_hits[ip]
     _prune_hits(hits, now)
