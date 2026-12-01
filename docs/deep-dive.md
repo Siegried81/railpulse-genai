@@ -24,5 +24,5 @@ Same repo and branch, with `LLM_PROVIDER=auto`: Groq first, then SambaNova, Deep
 
 ## What is protected
 
-- **API:** `/ask` and `/api/config` answer 401 without a valid `X-API-Key`. `/api/health` and `/docs` stay open. Each caller gets 30 requests a minute.
+- **API:** `/ask` and `/api/config` answer 401 without a valid `X-API-Key`. `/api/health` and `/docs` stay open. Each client IP gets 30 requests a minute, shared by every caller behind that address.
 - **Chat UI:** open to anyone with the link, and every question spends Groq quota. `RAILPULSE_API_KEY` doesn't cover it, because the app calls `answer_question()` directly instead of going through `/ask`. Locking it would take a Streamlit-level password.
