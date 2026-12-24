@@ -4,3 +4,6 @@ pandas==3.1.2
 streamlit==1.68.0
 fastapi==0.168.3
 uvicorn==0.58.0
+# Not imported here: floors on what fastapi and streamlit pull in, their first releases without known CVEs.
+starlette>=1.11.2
+python-multipart>=0.0.36
