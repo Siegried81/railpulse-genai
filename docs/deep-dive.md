@@ -34,7 +34,7 @@ prototyping, which uses its API's default).
 - **Call 1** must return a `SELECT` or a line starting with `NO_QUERY:`. Anything else, such as a stray
   moderation line from a free model, is asked again.
 - **Call 2** gets the question, the SQL and the first 20 rows. When there are more, the input says "first 20 of
-  N rows returned", otherwise the model presents a cut list as the full one.
+  N rows returned", so that the model doesn't present a cut list as the full one.
 - **Minutes.** `rows_in_minutes()` converts any column named `delay_seconds`, `AVG(delay_seconds)` (or `MIN`,
   `MAX`, `SUM`) or `*_seconds`, for the model, the table and the CSV alike. A seconds column with another name
   isn't recognised, so the SQL prompt imposes that suffix. `/ask` returns the raw rows, so a `*_seconds` column
@@ -48,8 +48,8 @@ The API maps the outcomes to HTTP codes:
 | The data can't answer | 200 with `no_query: true`, `sql` and `rows` null |
 | Missing or wrong key | 401 |
 | Query refused, failed, too slow or too big; question empty or over 500 characters | 422 |
-| Rate limit reached | 429 |
-| No model answered | 503 |
+| The API's own rate limit reached | 429 |
+| No model answered, a provider's rate limit included | 503 |
 
 `query_audit.log` gets one line per query, with its SQL and how it ended (`EXECUTED`, `BLOCKED`, `TIMEOUT`,
 `TOO_BIG`, `DB_ERROR`), and one per LLM call: provider, model, prompt hash, latency, tokens, outcome. The hash
