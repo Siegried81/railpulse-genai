@@ -9,6 +9,7 @@ any write at the driver level regardless of what SQL text gets through.
 import sqlite3
 import logging
 import time
+from itertools import islice
 from pathlib import Path
 from app import config
 from app.guardrails import quoted_identifiers, referenced_tables, validate_query
@@ -22,9 +23,16 @@ logging.basicConfig(
 MAX_ROWS = 500  # hard cap, regardless of what the LLM's SQL asks for
 # Wall-clock budget for one query. MAX_ROWS bounds what comes back, not the
 # work SQLite does to produce it: a cartesian join or an unindexed aggregate
-# over the million-row polling table runs to completion before fetchmany sees
+# over the million-row polling table runs to completion before the fetch sees
 # a single row. The progress handler below interrupts it instead.
 MAX_QUERY_SECONDS = 5.0
+# Largest text or blob SQLite may build. Without it, one group_concat() over a
+# cross join can use hundreds of MB within the time budget; the free Render
+# instance has 512 MB.
+MAX_VALUE_BYTES = 1_000_000
+# Most text one whole result may hold: 500 rows of values just under the limit
+# above would still add up to hundreds of MB.
+MAX_RESULT_CHARS = 1_000_000
 # How many SQLite virtual-machine instructions run between two deadline checks.
 # Small enough that a runaway query is stopped within milliseconds of the
 # deadline, large enough that the check costs nothing on a normal query.
@@ -45,6 +53,7 @@ def get_connection() -> sqlite3.Connection:
     uri = db_path.as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True)
     conn.row_factory = sqlite3.Row
+    conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
     return conn
 
 
@@ -97,15 +106,22 @@ def execute_query(sql: str) -> list[dict]:
 
     deadline = time.monotonic() + MAX_QUERY_SECONDS
     # A non-zero return from the handler makes SQLite abort the running
-    # statement with "interrupted", which lands in the OperationalError branch.
+    # statement with "interrupted", which lands in the sqlite3.Error branch.
     conn.set_progress_handler(lambda: time.monotonic() > deadline, _PROGRESS_EVERY_N_OPS)
     try:
         cursor = conn.execute(sql)
-        rows = [dict(row) for row in cursor.fetchmany(MAX_ROWS)]
+        rows, size = [], 0
+        for row in islice(cursor, MAX_ROWS):
+            size += sum(len(value) for value in row if isinstance(value, (str, bytes)))
+            if size > MAX_RESULT_CHARS:
+                logging.info(f"TOO_BIG | max_chars={MAX_RESULT_CHARS} | sql={sql!r}")
+                raise ValueError("Query execution failed: the result holds too much text - ask for fewer rows or columns")
+            rows.append(dict(row))
         logging.info(f"EXECUTED | rows_returned={len(rows)} | sql={sql!r}")
         return rows
-    except sqlite3.OperationalError as e:
-        # Catches any residual write attempt too: read-only DB raises here
+    except sqlite3.Error as e:
+        # Catches any residual write attempt too: read-only DB raises here.
+        # Error, not OperationalError: a stray ":name" is a ProgrammingError.
         if time.monotonic() > deadline:
             logging.info(f"TIMEOUT | budget_s={MAX_QUERY_SECONDS} | sql={sql!r}")
             raise ValueError(

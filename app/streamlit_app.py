@@ -17,7 +17,7 @@ import streamlit as st
 # importable without `python -m`.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.llm_client import LLMConnectionError
+from app.llm_client import LLMConnectionError, model_of
 from app.engine import answer_question
 from app.sql_utils import rows_in_minutes
 from app import config
@@ -93,7 +93,7 @@ def _render_sql_and_data(sql: str | None, rows: list[dict] | None, file_index: i
         with st.expander(f"📊 Raw data ({len(df)} rows)"):
             if list(df.columns) != list(rows[0].keys()):
                 st.caption("Delay columns converted from seconds to minutes.")
-            st.dataframe(df, use_container_width=True)
+            st.dataframe(df, width="stretch")
             csv_buffer = io.StringIO()
             df.to_csv(csv_buffer, index=False)
             st.download_button(
@@ -168,15 +168,7 @@ if "messages" not in st.session_state:
 if "queued_question" not in st.session_state:
     st.session_state.queued_question = None
 
-_MODEL_BY_PROVIDER = {
-    "auto": " → ".join(config.AUTO_PROVIDER_ORDER),
-    "deepseek": config.DEEPSEEK_MODEL,
-    "ollama": config.OLLAMA_MODEL,
-    "groq": config.GROQ_MODEL,
-    "openrouter": config.OPENROUTER_MODEL,
-    "anthropic": config.ANTHROPIC_MODEL,
-}
-active_model = _MODEL_BY_PROVIDER.get(config.LLM_PROVIDER, "unknown")
+active_model = model_of(config.LLM_PROVIDER)
 
 # --------------------------------------------------------------------------
 # Sidebar
@@ -190,7 +182,7 @@ with st.sidebar:
 
     st.subheader("💡 Try asking")
     for i, q in enumerate(EXAMPLE_QUESTIONS):
-        if st.button(q, key=f"example_{i}", use_container_width=True):
+        if st.button(q, key=f"example_{i}", width="stretch"):
             st.session_state.queued_question = q
             st.rerun()
 
@@ -221,7 +213,7 @@ with st.sidebar:
     n_questions = sum(1 for m in st.session_state.messages if m["role"] == "user")
     st.caption(f"📊 {n_questions} question(s) asked this session")
 
-    if st.button("🗑️ Clear conversation", use_container_width=True):
+    if st.button("🗑️ Clear conversation", width="stretch"):
         st.session_state.messages = []
         st.rerun()
 
@@ -255,7 +247,7 @@ for idx, msg in enumerate(st.session_state.messages):
 # --------------------------------------------------------------------------
 # Input handling (chat box OR a sidebar example question)
 # --------------------------------------------------------------------------
-question = st.chat_input("Ask about delays, cancellations, on-time rate...")
+question = st.chat_input("Ask about delays, cancellations, on-time rate...", max_chars=500)  # same cap as the API
 
 if st.session_state.queued_question:
     question = st.session_state.queued_question
@@ -285,7 +277,7 @@ if question:
             )
             st.stop()
         except ValueError as e:
-            answer = f"⛔ That query was blocked by safety guardrails: {e}"
+            answer = f"⛔ **The query could not be run.** {e}"
             st.error(answer)
             st.session_state.messages.append(
                 {"role": "assistant", "content": answer, "sql": getattr(e, "sql", None), "rows": None}

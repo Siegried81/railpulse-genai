@@ -37,7 +37,6 @@ def test_health(client):
 
 def test_config_reports_provider_and_no_secret(client, monkeypatch):
     monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
-    monkeypatch.setattr(config, "GROQ_API_KEY", "sk-secret-groq")
     monkeypatch.setattr(config, "GROQ_API_KEYS", ["sk-secret-groq"])
     resp = client.get("/api/config")
     assert resp.status_code == 200
@@ -297,3 +296,9 @@ def test_forwarded_for_cannot_pick_its_own_rate_limit_key(monkeypatch, _reset_ra
         for i in range(4)
     ]
     assert codes == [200, 200, 200, 429]
+
+
+def test_health_does_not_wait_for_the_ask_thread_pool():
+    import inspect
+
+    assert inspect.iscoroutinefunction(api.health)

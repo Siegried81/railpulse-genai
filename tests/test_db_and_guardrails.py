@@ -206,3 +206,29 @@ def test_few_shot_never_inner_joins_trips():
         if "trips" in sql:
             assert "LEFT JOIN trips" in sql, sql
             assert " JOIN trips" not in sql.replace("LEFT JOIN trips", ""), sql
+
+
+def test_a_stray_bind_parameter_is_a_value_error(tiny_db):
+    # sqlite3 raises ProgrammingError here, which is not an OperationalError.
+    with pytest.raises(ValueError, match="Query execution failed"):
+        db.execute_query("SELECT COUNT(*) FROM liveboard_records WHERE delay_seconds = :delay")
+
+
+def test_a_query_cannot_build_a_huge_value(tiny_db, monkeypatch):
+    monkeypatch.setattr(db, "MAX_VALUE_BYTES", 10_000)
+    with pytest.raises(ValueError, match="too big"):
+        db.execute_query(
+            'SELECT group_concat(a."Stations Name") FROM liveboard_records a JOIN liveboard_records b'
+        )
+
+
+def test_a_result_cannot_add_up_to_too_much_text(tiny_db, monkeypatch):
+    # Each value is small enough on its own; the rows together are not.
+    query = 'SELECT "Stations Name" FROM liveboard_records'
+    rows = db.execute_query(query)
+    total = sum(len(row["Stations Name"]) for row in rows)
+    monkeypatch.setattr(db, "MAX_RESULT_CHARS", total)
+    assert db.execute_query(query) == rows
+    monkeypatch.setattr(db, "MAX_RESULT_CHARS", total - 1)
+    with pytest.raises(ValueError, match="too much text"):
+        db.execute_query(query)

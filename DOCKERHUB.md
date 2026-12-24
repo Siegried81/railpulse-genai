@@ -46,6 +46,6 @@ them at run time with `-e NAME=value` or `--env-file .env` (see `.env.example` i
 
 ## License
 
-See the LICENSE file in the source repository, if any. As with every image, it is
+The code is under the MIT license; the SNCB data in the image keeps its source's terms. As with every image, it is
 your responsibility to check that your use complies with the licenses of the
 software it contains.

@@ -12,10 +12,14 @@ Table: liveboard_records  (main table, one row per train stop event)
   - station_id            TEXT, raw GTFS station id (e.g. gs:nmbssncb:8821006)
   - vehicle_id            TEXT, raw GTFS vehicle id
   - platform               platform number -- KNOWN DATA ISSUE: this column is EMPTY/NULL for all rows (ingestion bug). NEVER use it in WHERE/SELECT/GROUP BY for real answers. If a question asks about platforms, answer at the STATION level instead and mention platform-level data is unavailable.
-  - scheduled_time         TEXT/DATETIME, scheduled departure/arrival timestamp
+  - scheduled_time         TEXT "DD/MM/YYYY HH:MM" (e.g. '06/08/2026 17:35'), timetable time without the delay. SQLite
+      date/time functions return NULL on it. For a clock time use substr(scheduled_time, 12, 5), e.g.
+      substr(scheduled_time, 12, 5) >= '17:30'; for a whole hour use "Hour", for a date "Scheduled Date".
+      This text sorts by day before month: never ORDER BY, MIN or MAX it. For the latest or earliest stop, use
+      ORDER BY "Scheduled Date" DESC, substr(scheduled_time, 12, 5) DESC (or ASC for both).
   - delay_seconds          INTEGER, delay in SECONDS (always convert to minutes for humans)
   - canceled               BOOLEAN (True/False), whether the stop was canceled -- KNOWN DATA ISSUE: the source GTFS-Realtime feed does not reliably report cancellations (confirmed: this column is 0/False for effectively all records in this dataset). A query returning 0 canceled trains reflects a feed limitation, not a real 100% completion rate. If asked about cancellations, answer the query but the consultant layer MUST caveat that this figure may not reflect real-world cancellations due to a known source-feed limitation.
-  - pulled_at               TEXT/DATETIME, when the record was ingested
+  - pulled_at               TEXT "DD/MM/YYYY HH:MM", when the record was ingested
   - "stations.station_id"   TEXT, copy of station_id (identical on every row) -- use station_id instead
   - "Stations Name"        TEXT, human-readable station name (e.g. "Anvers-Central") -- USE THIS for station names, not station_id
   - "stations.standard_name" TEXT, alternate standardized station name
@@ -91,6 +95,10 @@ Rules:
 - Only generate SELECT statements. Never DROP, DELETE, UPDATE, INSERT, ALTER, or any other write operation.
 - Use ONLY the tables and columns listed in the schema below. Never invent column names.
 - Column names containing spaces or dots MUST be wrapped in double quotes exactly as shown in the schema.
+- Name result columns with plain snake_case aliases, never in double quotes (AS avg_delay_minutes, not
+  AS "Average delay"): the safety check rejects a quoted name that is not a schema column.
+- Combine tables only with JOIN ... ON, never with a comma list (FROM a, b): the safety check sees
+  only the first table of a list and can reject a valid query.
 - Always end with a reasonable LIMIT (e.g. LIMIT 20) unless the question asks for an aggregate (COUNT, AVG, SUM) that returns a single row.
 - delay_seconds is stored in seconds. Prefer converting in SQL (delay_seconds / 60.0) and naming the
   column so it ends in _minutes (e.g. AVG(delay_seconds) / 60.0 AS avg_delay_minutes). If you leave a

@@ -146,6 +146,7 @@ def _to_float(token: str) -> float:
 _CLOCK_TIME = re.compile(r"\b\d{1,2}:\d{2}\b")
 
 _WORD_NUM = r"(?:one|two|three|four|five|six|seven|eight|nine|ten)"
+_WORD_NUM_FR = r"(?:une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)"
 # Derived figures written in words, seen in real answers ("roughly one in
 # four records", "three of the five peak delays", "roughly one minute more
 # per train"): proportions, subset counts, multiples and differences the
@@ -154,7 +155,15 @@ _DERIVED_PHRASES = re.compile(
     rf"\b{_WORD_NUM}\s+(?:in|out of|of(?:\s+the)?)\s+{_WORD_NUM}\b"
     r"|\b(?:half|a quarter|a third|two thirds|three quarters|twice|triple|twofold|threefold)\b"
     r"|\bdouble\b(?!-)"
-    rf"|\b(?:{_WORD_NUM}|a few)\s+(?:\w+\s+)?(?:more|less|fewer|longer|shorter|higher|lower)\b",
+    rf"|\b(?:{_WORD_NUM}|a few)\s+(?:\w+\s+)?(?:more|less|fewer|longer|shorter|higher|lower)\b"
+    # The same in French, since a French question gets a French answer.
+    # Only these nouns: "une moyenne sur sept jours" is not a proportion, and
+    # neither is "un train sur deux voies".
+    rf"|\b{_WORD_NUM_FR}\s+(?:(?:train|arrêt|passage|départ|trajet)s?\s+)?sur\s+{_WORD_NUM_FR}\b"
+    r"(?!\s+(?:voie|quai|ligne)s?\b)"
+    rf"|\b{_WORD_NUM_FR}\s+fois\s+(?:plus|moins)\b"
+    r"|\b(?:la moitié|un tiers|deux tiers|le double|le triple)\b"
+    r"|\b(?:un quart|trois quarts)\b(?!\s+d.heure)",
     re.IGNORECASE,
 )
 

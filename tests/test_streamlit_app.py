@@ -78,3 +78,18 @@ def test_app_starts_without_repo_root_on_path(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "EXC []" in result.stdout, result.stdout
+
+
+def test_a_failed_query_is_not_called_a_guardrail_block(mocked_backend, monkeypatch):
+    def too_slow(sql):
+        raise ValueError("Query execution failed: exceeded the 5 s budget")
+
+    monkeypatch.setattr(db, "execute_query", too_slow)
+    at = AppTest.from_file(APP_PATH, default_timeout=30)
+    at.run()
+    assert at.chat_input[0].proto.max_chars == 500
+    at.chat_input[0].set_value("Most delayed trains?").run()
+
+    assert not at.exception
+    assert "could not be run" in at.error[0].value and "5 s budget" in at.error[0].value
+    assert "guardrails" not in at.error[0].value

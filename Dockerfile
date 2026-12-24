@@ -4,9 +4,8 @@ FROM python:3.11-slim as builder
 WORKDIR /tmp
 COPY requirements.txt .
 
-# Upgrade pip/setuptools/wheel FIRST — most of the 34 CVEs Docker Scout
-# flagged (pip 24.0, wheel 0.45.x, setuptools) come from outdated versions
-# of these packaging tools themselves, not your app code.
+# Upgrade pip/setuptools/wheel first: the base image's older versions carry
+# known CVEs.
 RUN pip install --no-cache-dir --user --upgrade pip setuptools wheel && \
     pip install --no-cache-dir --user -r requirements.txt
 
@@ -30,7 +29,7 @@ ENV PATH=/home/app/.local/bin:$PATH \
 COPY --chown=app:app app/ app/
 COPY --chown=app:app scripts/ scripts/
 COPY --chown=app:app .streamlit/ .streamlit/
-COPY --chown=app:app requirements.txt .
+COPY --chown=app:app requirements.txt LICENSE ./
 
 # Ship the database (committed in the repo, ~40 MB): without it a pulled
 # image starts but every question fails with "unable to open database file".

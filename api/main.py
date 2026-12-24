@@ -38,7 +38,7 @@ from pydantic import BaseModel, Field
 
 from app import config
 from app.engine import answer_question
-from app.llm_client import LLMConnectionError
+from app.llm_client import LLMConnectionError, model_of
 
 app = FastAPI(title="RailPulse AI API", version="1.0")
 
@@ -141,43 +141,30 @@ if not config.API_KEY:
     )
 
 
-def _active_model() -> str:
-    """Model name for the configured provider (never a key).
-
-    With "auto" it is the fallback order, matching the badge the Streamlit
-    sidebar shows.
-    """
-    return {
-        "auto": " → ".join(config.AUTO_PROVIDER_ORDER),
-        "deepseek": config.DEEPSEEK_MODEL,
-        "ollama": config.OLLAMA_MODEL,
-        "groq": config.GROQ_MODEL,
-        "openrouter": config.OPENROUTER_MODEL,
-        "anthropic": config.ANTHROPIC_MODEL,
-    }.get(config.LLM_PROVIDER, "unknown")
-
-
 class AskRequest(BaseModel):
     """Body of POST /ask: just the question.
 
     The 500-character cap keeps a pathological prompt from being sent to the
-    model; the Streamlit chat box has no formal cap but a real question is far
-    shorter. min_length 1 rejects an empty body.
+    model; the Streamlit chat box has the same cap. min_length 1 rejects an empty body.
     """
 
     question: str = Field(min_length=1, max_length=500)
 
 
 @app.get("/api/health")
-def health() -> dict:
-    """Liveness probe; touches no model and no database, so config can't fail it."""
+async def health() -> dict:
+    """Liveness probe; touches no model and no database, so config can't fail it.
+
+    async so it runs on the event loop: a plain def shares the thread pool
+    with /ask and would wait behind slow model calls.
+    """
     return {"status": "ok"}
 
 
 @app.get("/api/config", dependencies=[Depends(require_api_key), Depends(rate_limit)])
 def get_config() -> dict:
     """Provider and model the API is running on, for a client badge. No keys."""
-    return {"llm_provider": config.LLM_PROVIDER, "llm_model": _active_model()}
+    return {"llm_provider": config.LLM_PROVIDER, "llm_model": model_of(config.LLM_PROVIDER)}
 
 
 @app.post("/ask", dependencies=[Depends(require_api_key), Depends(rate_limit)])

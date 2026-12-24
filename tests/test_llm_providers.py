@@ -379,3 +379,85 @@ def test_a_rate_limit_keeps_the_providers_reason(routed_post, caplog):
         with pytest.raises(LLMRateLimitError, match="tokens per day"):
             call_llm("sys", "user")
     assert any("tokens per day" in r.getMessage() for r in caplog.records if "LLM_CALL" in r.getMessage())
+
+
+@pytest.mark.parametrize("bad_key", ["secret-key\n", "secret-key\u201d"])
+def test_a_key_that_is_not_a_valid_header_never_shows_in_the_error(monkeypatch, caplog, bad_key):
+    # requests is not mocked: it rejects the header itself, before connecting,
+    # with an exception whose text holds the key.
+    monkeypatch.setattr(config, "LLM_PROVIDER", "deepseek")
+    monkeypatch.setattr(config, "DEEPSEEK_BASE_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(config, "DEEPSEEK_API_KEY", bad_key)
+
+    with caplog.at_level("INFO"), pytest.raises(LLMConnectionError) as e:
+        call_llm("sys", "user")
+    assert "invalid character" in str(e.value)
+    assert "secret-key" not in str(e.value) + caplog.text
+
+
+def test_groq_skips_a_key_that_is_not_a_valid_header(monkeypatch):
+    real_post = llm_client.requests.post
+
+    def _post(url, headers=None, **kwargs):
+        if "good" in headers["Authorization"]:
+            return FakeResponse(200, OK)
+        return real_post("http://127.0.0.1:9", headers=headers, **kwargs)
+
+    monkeypatch.setattr(llm_client.requests, "post", _post)
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["bad\u201d", "good"])
+    assert call_llm("sys", "user") == "SELECT 1;"
+
+
+def test_a_403_keeps_the_providers_reason_and_tries_the_next_groq_key(monkeypatch, routed_post):
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1", "k2"])
+    replies, calls = routed_post
+    replies["groq"] += [FakeResponse(403, {"error": {"message": "model blocked for this project"}})] * 2
+    with pytest.raises(LLMConnectionError, match="model blocked for this project"):
+        call_llm("sys", "user")
+    assert [c[1] for c in calls] == ["k1", "k2"]
+
+
+def test_a_rate_limited_groq_key_wins_over_a_rejected_one(monkeypatch, routed_post):
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1", "k2"])
+    replies, _ = routed_post
+    replies["groq"] += [FakeResponse(429), FakeResponse(403)]
+    with pytest.raises(LLMRateLimitError):
+        call_llm("sys", "user")
+
+
+def test_numbered_keys_strips_whitespace_pasted_with_a_key():
+    assert _numbered_keys("K", {"K": " a\n", "K_2": " \n", "K_3": "c"}) == ["a", "c"]
+
+
+def test_auto_falls_back_when_a_response_is_cut_off_mid_transfer(monkeypatch):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(config, "AUTO_PROVIDER_ORDER", ("groq", "deepseek"))
+
+    def _post(url, **kwargs):
+        if "groq" in url:
+            raise llm_client.requests.exceptions.ChunkedEncodingError("cut")
+        return FakeResponse(200, OK)
+
+    monkeypatch.setattr(llm_client.requests, "post", _post)
+    assert call_llm("sys", "user").answered_by == "deepseek · deepseek-flash"
+
+
+def test_an_unknown_provider_is_a_connection_error(monkeypatch):
+    # As a ValueError it was shown as a query refused by the guardrails.
+    monkeypatch.setattr(config, "LLM_PROVIDER", "grok")
+    with pytest.raises(LLMConnectionError, match="Unknown LLM_PROVIDER: grok"):
+        call_llm("sys", "user")
+
+
+@pytest.mark.parametrize("provider", ["groq", "sambanova", "deepseek", "openrouter", "ollama", "anthropic", "auto"])
+def test_every_provider_has_a_model_name(provider):
+    assert llm_client.model_of(provider) != "unknown"
+
+
+def test_openrouter_error_in_a_200_body_is_raised(monkeypatch, host_post):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "openrouter")
+    replies, calls = host_post
+    replies["openrouter"].append(FakeResponse(200, {"error": {"message": "model overloaded"}}))
+    with pytest.raises(LLMConnectionError, match="model overloaded"):
+        call_llm("sys", "user")
+    assert calls[0][3]["reasoning"] == {"exclude": True}

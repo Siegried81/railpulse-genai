@@ -39,6 +39,7 @@
     {"id": "no_weather", "question": "What was the weather at Bruxelles-Central on 2026-08-05?", "expected": "NO_QUERY", "in_few_shot": false},
     {"id": "no_direction", "question": "Which direction has the most delayed trains?", "expected": "NO_QUERY", "in_few_shot": true},
     {"id": "no_wheelchair", "question": "Which stations offer step-free wheelchair access?", "expected": "NO_QUERY", "in_few_shot": true},
+    {"id": "clock_time_filter", "question": "How many stop events were scheduled at 17:30 or later on 2026-08-06?", "reference_sql": "SELECT COUNT(*) FROM liveboard_records WHERE \"Scheduled Date\" = '2026-08-06' AND substr(scheduled_time, 12, 5) >= '17:30'", "order_matters": false, "in_few_shot": false},
     {"id": "no_ticket_price", "question": "How much does a ticket from Bruxelles-Central to Anvers-Central cost?", "expected": "NO_QUERY", "in_few_shot": false},
     {"id": "no_staff", "question": "Which staff member was on duty at Namur on 2026-08-04?", "expected": "NO_QUERY", "in_few_shot": false}
   ]

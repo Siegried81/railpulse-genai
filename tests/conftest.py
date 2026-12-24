@@ -63,7 +63,6 @@ def fake_llm_config(monkeypatch):
     monkeypatch.setattr(config, "DEEPSEEK_API_KEY", "test-deepseek")
     monkeypatch.setattr(config, "DEEPSEEK_BASE_URL", "https://deepseek.test")
     monkeypatch.setattr(config, "DEEPSEEK_MODEL", "deepseek-flash")
-    monkeypatch.setattr(config, "GROQ_API_KEY", "test-groq-1")
     monkeypatch.setattr(config, "GROQ_API_KEYS", ["test-groq-1"])
     monkeypatch.setattr(config, "GROQ_MODEL", "openai/gpt-oss-120b")
     monkeypatch.setattr(config, "OPENROUTER_API_KEY", "test-openrouter")
