@@ -159,8 +159,8 @@ The prompts forbid the model to compute new numbers. It sometimes does anyway ("
 
 - **Rounding is accepted.** "4.4" matches 4.43, "2,520" matches 2520, and the French "4,43" is read as a decimal.
 - **The SQL is not evidence.** If it were, the `/ 60.0` in a query would let an invented "60 minutes" pass.
-- **Computed proportions in words are flagged**, in English and in French: "twice", "three of the five", "un
-  train sur quatre", "la moitié".
+- **Computed figures in words are flagged**: proportions and multiples in English and in French ("twice", "three of
+  the five", "un train sur quatre", "la moitié"), differences in English only ("one minute more").
 - **Always allowed:** clock times, and 0, 1, 2, 5, 15 and 100 (severity limits, plain counting, "100%").
 
 An answer that fails is written again. If the last attempt still fails, the chat shows it with a warning that
