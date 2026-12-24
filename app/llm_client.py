@@ -529,7 +529,7 @@ def _call_groq(
     tokens a day, and its 429 names the organization the limit applies to: at
     least the daily cap is shared by every key of one Groq account. Extra keys
     therefore add capacity only when they come from different accounts. One
-    Text-to-SQL call is about 3.9K prompt tokens (see README), so
+    Text-to-SQL call is about 3.9K prompt tokens (see docs/deep-dive.md), so
     one organization serves about 40 questions a day (each also makes a
     consultant call). On a 429 or a rejected
     key the next key is tried; any other error is raised at once, since
