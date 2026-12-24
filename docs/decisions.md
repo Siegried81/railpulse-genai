@@ -131,3 +131,11 @@ The figure check also flags proportions written in French ("un train sur quatre"
 in English.
 
 **Revisit if** a legitimate question needs a larger result.
+
+## 2026-12-24: a provider's own error message stays in the logs
+
+The chat and the API show a fixed message. The provider's text goes to `query_audit.log`
+and stderr (`LLM_ERROR_DETAIL`), because it can name the account: Groq's rate-limit message names the
+organization. stderr is there for hosts where the file can't be read.
+
+**Revisit if** the operator can't read stderr where the app runs.

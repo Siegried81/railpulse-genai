@@ -201,6 +201,11 @@ def test_derived_figures_in_french_words_are_flagged(phrase):
     assert ungrounded_figures(f"Environ {phrase} des arrêts sont concernés.", "Results: []") == [phrase]
 
 
+def test_a_proportion_followed_by_a_platform_is_still_flagged():
+    answer = "Un train sur quatre à quai est en retard."
+    assert ungrounded_figures(answer, "Results: []") == ["Un train sur quatre"]
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -208,6 +213,8 @@ def test_derived_figures_in_french_words_are_flagged(phrase):
         "C'est une moyenne sur sept jours.",
         "Il y a un retard sur deux voies.",
         "Il y a un train sur deux voies.",
+        "Il y a un train sur une seule voie.",
+        "Il y a un train sur deux autres lignes.",
     ],
 )
 def test_ordinary_french_wording_is_not_a_proportion(answer):

@@ -158,9 +158,9 @@ _DERIVED_PHRASES = re.compile(
     rf"|\b(?:{_WORD_NUM}|a few)\s+(?:\w+\s+)?(?:more|less|fewer|longer|shorter|higher|lower)\b"
     # The same in French, since a French question gets a French answer.
     # Only these nouns: "une moyenne sur sept jours" is not a proportion, and
-    # neither is "un train sur deux voies".
+    # neither is "un train sur deux voies" or "sur une seule voie".
     rf"|\b{_WORD_NUM_FR}\s+(?:(?:train|arrêt|passage|départ|trajet)s?\s+)?sur\s+{_WORD_NUM_FR}\b"
-    r"(?!\s+(?:voie|quai|ligne)s?\b)"
+    r"(?!\s+(?:(?:seule|même|autre)s?\s+)?(?:voie|quai|ligne)s?\b)"
     rf"|\b{_WORD_NUM_FR}\s+fois\s+(?:plus|moins)\b"
     r"|\b(?:la moitié|un tiers|deux tiers|le double|le triple)\b"
     r"|\b(?:un quart|trois quarts)\b(?!\s+d.heure)",

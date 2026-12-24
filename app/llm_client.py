@@ -48,6 +48,11 @@ import requests
 from app import config
 
 logger = logging.getLogger(__name__)
+# Warnings also go to stderr: a host such as Render shows stderr in its logs,
+# and the audit file is lost when the instance restarts.
+_stderr_handler = logging.StreamHandler()
+_stderr_handler.setLevel(logging.WARNING)
+logger.addHandler(_stderr_handler)
 
 # "provider · model" of the last call_llm() answer (cache hits included), for
 # the single-threaded CLI scripts. Code that can run concurrently (the engine,
@@ -133,17 +138,29 @@ def _strip_reasoning_leak(text: str) -> str:
     return text.strip()
 
 
+def is_meta_line(text: str) -> bool:
+    """True for text that is never an answer: empty, or a moderation line.
+
+    Stricter than looks_like_leaked_meta(), which only asks for a retry:
+    "Aucun retard." and "Safety-related incidents aside, Gouvy..." look like a
+    leak but can be the right answer. So apart from "User safety:", an opener
+    counts only when at most 30 characters follow it.
+    """
+    return not text.strip() or bool(
+        re.match(r"(?i)\s*user\s+safety\s*:", text)
+        or re.fullmatch(r"(?is)(user\s+safety|safety|moderation|policy)\b.{0,30}", text.strip())
+    )
+
+
 def looks_like_leaked_meta(text: str) -> bool:
     """Heuristic check for the 'User Safety: safe' style leak: a short,
     meta-sounding fragment instead of an actual multi-word answer. Used as
     the is_valid check for consultant/free-text calls with call_llm_until.
     """
     stripped = text.strip()
-    if len(stripped) < 20:
-        return True
-    if re.match(r"(?i)^(user\s+safety|safety\s*[:\-]|moderation|policy\s*[:\-])", stripped):
-        return True
-    return False
+    return len(stripped) < 20 or bool(
+        re.match(r"(?i)(user\s+safety|safety\s*[:\-]|moderation|policy\s*[:\-])", stripped)
+    )
 
 
 def call_llm(
@@ -182,8 +199,9 @@ def call_llm_until(
     openrouter/free) occasionally land on a flaky backing model even at
     temperature=0 -- e.g. leaking a stray moderation/meta line instead of
     the actual SQL. Retrying with a fresh call recovers from this most of
-    the time. Returns the last attempt's output even if never valid, so
-    the caller can still surface a clean error instead of hanging forever.
+    the time. Returns the last output that is not a meta line even if
+    never valid (or the meta line when there is nothing else), so the
+    caller can still surface a clean error instead of hanging forever.
 
     A 429 rate-limit error waits as long as the provider asks, then retries,
     unless the waits add up to more than MAX_RATE_LIMIT_WAIT_SECONDS; any other
@@ -196,18 +214,21 @@ def call_llm_until(
     waited = 0.0
     for attempt in range(max_attempts):
         try:
-            result = call_llm(system_prompt, user_prompt, stop=stop, max_tokens=max_tokens, _attempt=attempt)
+            answer = call_llm(system_prompt, user_prompt, stop=stop, max_tokens=max_tokens, _attempt=attempt)
         except LLMConnectionError as e:
             wait = e.retry_after if isinstance(e, LLMRateLimitError) else float("inf")
             waited += wait
             if attempt == max_attempts - 1 or waited > MAX_RATE_LIMIT_WAIT_SECONDS:
-                if result:
+                if not is_meta_line(result):
                     return result
                 raise
             time.sleep(wait)
             continue
-        if is_valid(result):
-            return result
+        if is_valid(answer):
+            return answer
+        # An empty or meta-line retry must not replace an earlier real answer.
+        if not result or not is_meta_line(answer):
+            result = answer
     return result
 
 
@@ -333,30 +354,32 @@ def _call_llm_cached(
 
 
 def _rate_limit_error(name: str, response) -> LLMRateLimitError:
-    """The error for a 429, with the provider's reason and its Retry-After."""
-    detail = _error_detail(response)
+    """The error for a 429, with its Retry-After; the provider's reason is logged."""
+    _log_error_detail(name, response)
     try:
         wait = max(0.0, float(response.headers["retry-after"]))
     except (KeyError, ValueError):  # absent, or given as a date
-        return LLMRateLimitError(f"{name} rate limit hit. Wait a moment and try again.{detail}")
+        return LLMRateLimitError(f"{name} rate limit hit. Wait a moment and try again.")
     delay = f"{wait:.0f} s" if wait < 120 else f"{wait / 60:.0f} min"
-    return LLMRateLimitError(f"{name} rate limit hit. Try again in about {delay}.{detail}", wait)
+    return LLMRateLimitError(f"{name} rate limit hit. Try again in about {delay}.", wait)
 
 
-def _error_detail(response) -> str:
-    """The provider's own error message from an HTTP error body, or "".
+def _log_error_detail(name: str, response) -> None:
+    """Log the provider's own error message (audit log and stderr), if it gave one.
 
     A 429 says which limit was hit (per minute or per day, tokens or
-    requests) only in its body. Without it a run that stays rate-limited for
-    ten minutes cannot be told apart from a burst that clears in one.
+    requests) only in its body, so the operator needs it. It stays out of the
+    exception because that text reaches the public chat and the API, and the
+    message can name the account or the organization.
     """
     try:
         body = response.json()
     except ValueError:
-        return ""
+        return
     error = body.get("error") if isinstance(body, dict) else None
     message = error.get("message") if isinstance(error, dict) else error
-    return f" Provider said: {str(message)[:300]}" if message else ""
+    if message:
+        logger.warning(f"LLM_ERROR_DETAIL | provider={name} | said={str(message)[:300]!r}")
 
 
 def _openai_usage(data: dict) -> dict:
@@ -462,9 +485,10 @@ def _call_openai_compatible(
         raise LLMConnectionError(f"{name} API timed out after 60s.") from e
     except requests.exceptions.HTTPError as e:
         status = response.status_code
-        if status == 403:  # also a blocked network or model, so keep the provider's reason
+        if status == 403:  # also a blocked network or model, so log the provider's reason
+            _log_error_detail(name, response)
             raise _LLMInvalidKeyError(
-                f"{name} refused the request (HTTP 403).{_error_detail(response)}"
+                f"{name} refused the request (HTTP 403)."
                 f" Check {env}_API_KEY in .env and the account's access to '{model}'."
             ) from e
         if status == 401:
@@ -479,7 +503,8 @@ def _call_openai_compatible(
 
     data = response.json()
     if "error" in data and data["error"]:  # OpenRouter reports some failures in a 200 body
-        raise LLMConnectionError(f"{name} API error.{_error_detail(response)}")
+        _log_error_detail(name, response)
+        raise LLMConnectionError(f"{name} API error (model '{model}').")
     return _complete_content(data, name, max_tokens), _openai_usage(data)
 
 

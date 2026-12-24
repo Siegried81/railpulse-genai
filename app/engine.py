@@ -23,7 +23,8 @@ Outcomes:
 - A normal answer returns the dict below with `sql` and `rows` populated.
 - A `NO_QUERY:` verdict from the SQL step is a normal result too: `answer`
   holds the explanation, `sql` and `rows` are None. It is not an error.
-- The LLM backend being unreachable raises `LLMConnectionError`.
+- The LLM backend being unreachable, or the answer step giving only an empty or
+  meta line, raises `LLMConnectionError`.
 - The query being blocked by the guardrails or exceeding the time budget raises
   `ValueError` (from `execute_query`).
 
@@ -90,7 +91,8 @@ def answer_question(question: str) -> dict:
     - ungrounded: list of figures in the answer found neither in the question
       nor in the results shown to the consultant (empty when grounded).
 
-    Raises LLMConnectionError if the backend can't be reached, and ValueError
+    Raises LLMConnectionError if the backend can't be reached or only gave a
+    leaked meta line ("User Safety: safe") as the answer, and ValueError
     if execute_query blocks the query or it exceeds the time budget. On an
     LLMConnectionError raised after the SQL ran, the exception carries `.sql`
     and `.rows` so the UI can still show what was computed before the answer
@@ -134,13 +136,16 @@ def answer_question(question: str) -> dict:
             and not ungrounded_figures(s, evidence),
             max_tokens=CONSULTANT_MAX_TOKENS,
         )
+        # Rephrasing, not retrying: the same question would hit the LLM cache.
+        if llm_client.is_meta_line(answer):
+            raise LLMConnectionError("The model gave no usable answer. Try rephrasing the question.")
     except LLMConnectionError as e:
         e.sql = sql
         e.rows = rows
         raise
     answer_by = answer.answered_by
 
-    # call_llm_until returns its last attempt even if still invalid; report the
+    # call_llm_until can return an answer that failed the figure check; report the
     # ungrounded figures rather than hide them.
     ungrounded = ungrounded_figures(answer, evidence)
 

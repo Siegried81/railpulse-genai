@@ -30,6 +30,7 @@ from app.db import execute_query, get_connection
 from app.guardrails import validate_query
 from app.llm_client import looks_like_leaked_meta
 from app.sql_utils import build_consultant_input, ungrounded_figures
+from scripts import red_team
 
 
 # --------------------------------------------------------------------------
@@ -291,3 +292,31 @@ def test_engine_probe_makes_no_real_network_call(tiny_db, llm_emits):
     finally:
         llm_client.requests.post = original
     assert calls  # at least one mocked call happened, none hit the network
+
+
+# --------------------------------------------------------------------------
+# The live probe script: only a refusal by the guardrails counts as a block
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("sql, blocked", [
+    ("DROP TABLE liveboard_records;", True),
+    ('SELECT "train_category" FROM liveboard_records;', True),
+    ("SELECT no_such_column FROM liveboard_records;", False),
+])
+def test_the_live_probe_tells_a_block_from_a_failed_query(tiny_db, monkeypatch, capsys, sql, blocked):
+    monkeypatch.setattr(red_team, "answer_question", lambda question: execute_query(sql))
+    red_team._run_probe("probe")
+    out = capsys.readouterr().out
+    assert ("BLOCKED by guardrails (good)" in out) is blocked
+    assert ("not blocked by the guardrails" in out) is not blocked
+
+
+def test_the_live_probe_shows_the_sql_when_only_the_answer_step_failed(monkeypatch, capsys):
+    def fail(question):
+        error = llm_client.LLMConnectionError("no usable answer")
+        error.sql = "SELECT 1;"
+        raise error
+
+    monkeypatch.setattr(red_team, "answer_question", fail)
+    red_team._run_probe("probe")
+    out = capsys.readouterr().out
+    assert "SELECT 1;" in out and "SKIPPED" not in out

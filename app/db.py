@@ -39,6 +39,15 @@ MAX_RESULT_CHARS = 1_000_000
 _PROGRESS_EVERY_N_OPS = 10_000
 
 
+class GuardrailError(ValueError):
+    """The guardrails refused the query, so it never ran.
+
+    A ValueError so callers that treat every query failure alike keep working;
+    its own type so scripts/red_team.py does not count a timeout or a size
+    limit as a block.
+    """
+
+
 def get_connection() -> sqlite3.Connection:
     """
     Open the database in true read-only mode via SQLite's URI syntax.
@@ -84,13 +93,14 @@ def _quoted_column_not_in_query_tables(conn: sqlite3.Connection, sql: str) -> st
 def execute_query(sql: str) -> list[dict]:
     """
     Validate then execute a SQL query, returning rows as list of dicts.
-    Raises ValueError if the query fails the safety guardrails.
+    Raises GuardrailError if the query fails the safety guardrails, and a plain
+    ValueError if it fails, runs too long or returns too much.
     Results are capped at MAX_ROWS regardless of the query's own LIMIT.
     """
     is_safe, reason = validate_query(sql)
     if not is_safe:
         logging.info(f"BLOCKED | reason={reason} | sql={sql!r}")
-        raise ValueError(f"Query blocked by guardrails: {reason}")
+        raise GuardrailError(f"Query blocked by guardrails: {reason}")
 
     conn = get_connection()
     try:
@@ -102,7 +112,7 @@ def execute_query(sql: str) -> list[dict]:
         conn.close()
         reason = f'"{stray}" is not a column of any table this query reads'
         logging.info(f"BLOCKED | reason={reason} | sql={sql!r}")
-        raise ValueError(f"Query blocked by guardrails: {reason}")
+        raise GuardrailError(f"Query blocked by guardrails: {reason}")
 
     deadline = time.monotonic() + MAX_QUERY_SECONDS
     # A non-zero return from the handler makes SQLite abort the running

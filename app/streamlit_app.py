@@ -269,7 +269,7 @@ if question:
         except LLMConnectionError as e:
             # Raised after the SQL step carries the SQL and rows it computed
             # before the answer step failed, so they still show in the history.
-            answer = f"🔌 **Can't reach the LLM backend.** {e}"
+            answer = f"🔌 **No answer from the model.** {e}"
             st.error(answer)
             st.session_state.messages.append(
                 {"role": "assistant", "content": answer,
