@@ -4,6 +4,8 @@ Tests for provider selection in app/llm_client.py: the "auto" chain
 record of which provider actually answered. Every HTTP call is mocked.
 """
 
+import io
+
 import pytest
 
 from app import config, llm_client
@@ -368,17 +370,24 @@ def test_a_cache_hit_makes_no_provider_call(routed_post, caplog):
     assert sum(r.getMessage().startswith("LLM_CALL") for r in caplog.records) == 1
 
 
-def test_a_rate_limit_keeps_the_providers_reason(routed_post, caplog):
-    # Groq says in the 429 body which limit was hit; it used to be dropped,
-    # so a daily quota could not be told apart from a per-minute burst.
+@pytest.mark.parametrize("status", [200, 403, 429])
+def test_the_providers_reason_goes_to_the_log_not_to_the_error(routed_post, caplog, monkeypatch, status):
+    # The reason can name the account (Groq's 429 names the organization), and
+    # the error text is shown in the public chat and returned by the API.
+    stderr = io.StringIO()
+    monkeypatch.setattr(llm_client._stderr_handler, "stream", stderr)
     replies, _ = routed_post
-    body = {"error": {"message": "Rate limit reached on tokens per day (TPD): Limit 200000"}}
-    replies["groq"].append(FakeResponse(429, body))
+    body = {"error": {"message": "Limit reached for organization org_123 on tokens per day"}}
+    replies["groq"].append(FakeResponse(status, body))
 
     with caplog.at_level("INFO", logger="app.llm_client"):
-        with pytest.raises(LLMRateLimitError, match="tokens per day"):
+        with pytest.raises(LLMConnectionError) as e:
             call_llm("sys", "user")
-    assert any("tokens per day" in r.getMessage() for r in caplog.records if "LLM_CALL" in r.getMessage())
+    assert "org_123" not in str(e.value)
+    logged = [r.getMessage() for r in caplog.records if r.getMessage().startswith("LLM_ERROR_DETAIL")]
+    assert len(logged) == 1 and "Groq" in logged[0] and "org_123 on tokens per day" in logged[0]
+    # A host such as Render shows stderr, not the audit file; nothing else goes there.
+    assert stderr.getvalue().strip() == logged[0]
 
 
 @pytest.mark.parametrize("bad_key", ["secret-key\n", "secret-key\u201d"])
@@ -408,11 +417,11 @@ def test_groq_skips_a_key_that_is_not_a_valid_header(monkeypatch):
     assert call_llm("sys", "user") == "SELECT 1;"
 
 
-def test_a_403_keeps_the_providers_reason_and_tries_the_next_groq_key(monkeypatch, routed_post):
+def test_a_403_tries_the_next_groq_key(monkeypatch, routed_post):
     monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1", "k2"])
     replies, calls = routed_post
-    replies["groq"] += [FakeResponse(403, {"error": {"message": "model blocked for this project"}})] * 2
-    with pytest.raises(LLMConnectionError, match="model blocked for this project"):
+    replies["groq"] += [FakeResponse(403)] * 2
+    with pytest.raises(LLMConnectionError, match="HTTP 403"):
         call_llm("sys", "user")
     assert [c[1] for c in calls] == ["k1", "k2"]
 
@@ -458,6 +467,6 @@ def test_openrouter_error_in_a_200_body_is_raised(monkeypatch, host_post):
     monkeypatch.setattr(config, "LLM_PROVIDER", "openrouter")
     replies, calls = host_post
     replies["openrouter"].append(FakeResponse(200, {"error": {"message": "model overloaded"}}))
-    with pytest.raises(LLMConnectionError, match="model overloaded"):
+    with pytest.raises(LLMConnectionError, match="OpenRouter API error"):
         call_llm("sys", "user")
     assert calls[0][3]["reasoning"] == {"exclude": True}

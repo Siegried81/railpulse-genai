@@ -196,6 +196,19 @@ def test_an_answer_already_written_survives_a_failed_retry(monkeypatch, fake_pos
     assert answer.answered_by.startswith("groq")
 
 
+@pytest.mark.parametrize("last", [
+    FakeResponse(500),
+    FakeResponse(200, {"choices": [{"message": {"content": "<think>hm</think>"}}]}),
+])
+def test_an_empty_retry_does_not_replace_an_earlier_answer(monkeypatch, fake_post, last):
+    # An answer that is only leaked reasoning is empty once stripped.
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+    empty = {"choices": [{"message": {"content": "<think>hm</think>"}}]}
+    queue, _ = fake_post
+    queue.extend([FakeResponse(200, OK_PAYLOAD_BY_PROVIDER["groq"]), FakeResponse(200, empty), last])
+    assert call_llm_until("sys", "user", is_valid=lambda s: False) == "SELECT 1;"
+
+
 @pytest.mark.parametrize("second", [
     FakeResponse(429, headers={"retry-after": "1800"}),
     FakeResponse(403),

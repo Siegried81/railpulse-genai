@@ -159,6 +159,44 @@ def test_llm_unreachable_on_answer_step_keeps_sql_and_rows(fake_post, tiny_db):
     ]
 
 
+@pytest.mark.parametrize("retries, message", [
+    ([FakeResponse(500)], "Groq API error"),
+    ([_groq_reply("User Safety: safe")] * 2, "usable answer"),
+])
+def test_a_leaked_meta_line_is_an_error_not_an_answer(fake_post, tiny_db, retries, message):
+    """It is never returned as the answer, and a retry that fails reports its
+    own error; the SQL and rows still reach the UI."""
+    fake_post.extend([_groq_reply(SELECT_SQL), _groq_reply("User Safety: safe"), *retries])
+
+    with pytest.raises(LLMConnectionError, match=message) as exc_info:
+        answer_question("Delays at Gouvy?")
+
+    assert exc_info.value.sql == SELECT_SQL
+    assert len(exc_info.value.rows) == 2
+
+
+@pytest.mark.parametrize("text", [
+    "Aucun retard.",
+    "Safety-related incidents aside, Gouvy saw delays up to 10 minutes.",
+    "Policy: keep a buffer at Gouvy, where delays reached 10 minutes.",
+])
+def test_a_real_answer_that_looks_like_meta_is_not_an_error(fake_post, tiny_db, text):
+    """Worth a retry, but it can be the right answer."""
+    fake_post.extend([_groq_reply(SELECT_SQL)] + [_groq_reply(text)] * 3)
+
+    assert answer_question("Delays at Gouvy?")["answer"] == text
+
+
+def test_a_leaked_meta_line_does_not_replace_a_flagged_answer(fake_post, tiny_db):
+    bad = "Gouvy had about 42 severe incidents this week across the network."
+    fake_post.extend([_groq_reply(SELECT_SQL), _groq_reply(bad)] + [_groq_reply("User Safety: safe")] * 2)
+
+    result = answer_question("Delays at Gouvy?")
+
+    assert result["answer"] == bad
+    assert result["ungrounded"] == ["42"]
+
+
 def test_a_constant_of_the_sql_does_not_ground_a_figure(fake_post, tiny_db):
     """"/ 60.0" and "LIMIT 50" sit in the SQL, but they are not evidence.
 

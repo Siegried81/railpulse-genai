@@ -49,11 +49,12 @@ The API maps the outcomes to HTTP codes:
 | Missing or wrong key | 401 |
 | Query refused, failed, too slow or too big; question empty or over 500 characters | 422 |
 | The API's own rate limit reached | 429 |
-| No model answered, a provider's rate limit included | 503 |
+| No model answered, a provider's rate limit included, or the answer step gave no usable text | 503 |
 
 `query_audit.log` gets one line per query, with its SQL and how it ended (`EXECUTED`, `BLOCKED`, `TIMEOUT`,
 `TOO_BIG`, `DB_ERROR`), and one per LLM call: provider, model, prompt hash, latency, tokens, outcome. The hash
-shows whether two answers came from the same prompt without storing its text.
+shows whether two answers came from the same prompt without storing its text. A provider's own error message goes
+to this log and to stderr (`LLM_ERROR_DETAIL`), never to the user, since it can name the account.
 
 ## The data
 
