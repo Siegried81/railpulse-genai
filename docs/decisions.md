@@ -53,7 +53,7 @@ provider is tried.
 ## 2026-10-10: query limits
 
 Queries run read-only, pass `validate_query()` (SELECT only, known tables and columns, no CTE), stop
-after 5 s and return at most 500 rows.
+after 5 s and return at most 500 rows. Size limits: see 2026-12-24.
 
 **Revisit if** a legitimate question needs more than 5 s.
 
@@ -64,7 +64,7 @@ In the export, `scheduled_time` moves with the delay. `scripts/build_database.py
 ## 2026-11-02: free Groq first
 
 `auto` tries Groq, then SambaNova, DeepSeek (paid), OpenRouter and Ollama. Groq's daily cap is per
-account: about 50 questions a day.
+account: about 40 questions a day, two calls each.
 
 ## 2026-11-04: one pipeline for the UI and the API
 
@@ -91,8 +91,10 @@ instead of disappearing.
 
 ## 2026-11-19: eval harness
 
-`scripts/eval_text_to_sql.py` runs 40 cases from `evals/text_to_sql_golden.json`; expected rows are
-computed from the database. Live score on Groq `openai/gpt-oss-120b`: 40/40 (2026-11-23).
+`scripts/eval_text_to_sql.py` runs 41 cases from `evals/text_to_sql_golden.json`; expected rows are
+computed from the database. Live score on Groq `openai/gpt-oss-120b`: 40/41 (2026-12-24).
+The miss: the 100-stop minimum for rankings was applied to a plain list per hour, which dropped 23:00
+(56 stops).
 
 ## 2026-11-23: "the most delays" means the highest average
 
@@ -111,19 +113,28 @@ both free tier. Details in `docs/deep-dive.md`.
 
 ## 2026-12-01: on Render the rate limit is one shared counter
 
-Every request that carries `X-Forwarded-For` is counted under one shared key (`_rate_key()` in
-`api/main.py`). Observed in the Render logs on 2026-12-01: public requests reach uvicorn from a
-local proxy at `127.0.0.1` (health checks come from 10.216.x.x), and uvicorn trusts `127.0.0.1` by
-default. A request sent with `X-Forwarded-For: 1.2.3.4` was logged as `1.2.3.4`. Uvicorn takes the
-rightmost address it doesn't trust, so Render's proxy had not added the real client IP after the
-client's value, and no uvicorn flag can recover it. Keying on the reported address let any client
-pick its own counter.
+Every request that carries `X-Forwarded-For` counts under one key (`_rate_key()` in `api/main.py`).
+Render's proxy passes on an address the client can write itself, so keying on it would let anyone pick
+their own counter. The 30 requests a minute therefore cover all clients together. Accepted for a demo
+API behind one key.
 
-The start command also adds `--no-proxy-headers`, so the logs show `127.0.0.1` instead of an address
-the client chose. The limit doesn't rely on that flag: it lives in the dashboard, not the repo.
+**Revisit if** the API needs a limit per client: first find a header where Render puts the real IP.
 
-So the 30 requests a minute cover all clients together: one caller with the key can use them all
-and the others get 429 until the window clears. Accepted for a demo API behind one key. Keying on
-the key instead of the IP wouldn't help, since every caller shares the same key.
+## 2026-12-23: clock times are read with `substr`
 
-**Revisit if** the API needs a limit per client: find which header Render puts the real IP in first.
+`scheduled_time` is `DD/MM/YYYY HH:MM` text, on which SQLite's date functions return NULL and sorting
+goes by day before month. The prompt gives `substr(scheduled_time, 12, 5)` for a clock time and sorts on
+`"Scheduled Date"` first. Before this, "after 17:30" could match nothing and "the last train" could
+return a July one.
+
+**Revisit if** the build stores the column in ISO format.
+
+## 2026-12-24: size limits and French proportions
+
+No value a query builds can pass 1 MB, nor the text of a whole result 1 million characters: the free
+Render instance has 512 MB of memory, and one accepted query used 339 MB.
+
+The figure check also flags proportions written in French ("un train sur quatre", "la moitié"), as it did
+in English.
+
+**Revisit if** a legitimate question needs a larger result.

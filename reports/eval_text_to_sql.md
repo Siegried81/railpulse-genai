@@ -1,18 +1,27 @@
 # Text-to-SQL evaluation
 
-Run on 2026-11-23 08:01, LLM_PROVIDER `groq`, SQL written by: groq · openai/gpt-oss-120b.
+Run on 2026-12-24 07:50, LLM_PROVIDER `groq`, SQL written by: groq · openai/gpt-oss-120b.
 Execution accuracy: the model's query and the reference query are both run on
 `data/railpulse_ai.db` and their results compared (see `scripts/eval_text_to_sql.py`).
 
 | Subset | Passed |
 |---|---|
-| All cases | 40/40 (100%) |
-| Not in the few-shot examples | 33/33 (100%) |
+| All cases | 40/41 (98%) |
+| Not in the few-shot examples | 33/34 (97%) |
 | Copied or paraphrased from the few-shot | 7/7 (100%) |
 
 ## Failures
 
-None.
+### avg_per_hour
+
+Question: What is the average delay in minutes for each hour of the day?
+
+Reason: 21 rows, expected 22
+
+```sql
+SELECT "Hour", AVG(delay_seconds) / 60.0 AS avg_delay_minutes, COUNT(*) AS sample_size FROM liveboard_records GROUP BY "Hour" HAVING COUNT(*) >= 100 ORDER BY "Hour" LIMIT 24;
+```
+
 ## All cases
 
 | Case | Few-shot | Result |
@@ -28,7 +37,7 @@ None.
 | avg_anvers_today | yes | pass |
 | worst_weekday | no | pass |
 | count_on_date | no | pass |
-| avg_per_hour | no | pass |
+| avg_per_hour | no | fail |
 | worst5_stations | no | pass |
 | distinct_stations | no | pass |
 | distinct_vehicles | no | pass |
@@ -55,5 +64,6 @@ None.
 | no_weather | no | pass |
 | no_direction | yes | pass |
 | no_wheelchair | yes | pass |
+| clock_time_filter | no | pass |
 | no_ticket_price | no | pass |
 | no_staff | no | pass |

@@ -276,3 +276,23 @@ def test_a_tie_on_pulled_at_keeps_the_later_input_row():
 
     kept = _dedup(df).set_index("vehicle_id")["delay_seconds"]
     assert kept.sort_index().equals(expected.sort_index())
+
+
+def test_the_prompts_clock_time_expression_reads_every_shipped_row():
+    # SQLite date functions return NULL on the DD/MM/YYYY text, so the prompt
+    # gives the model this expression instead.
+    from app.prompts import TEXT_TO_SQL_SYSTEM_PROMPT
+
+    db_path = Path(__file__).resolve().parent.parent / "data" / "railpulse_ai.db"
+    if not db_path.exists():
+        pytest.skip("data/railpulse_ai.db not present")
+    clock = "substr(scheduled_time, 12, 5)"
+    assert clock in TEXT_TO_SQL_SYSTEM_PROMPT
+    conn = sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)
+    try:
+        (bad,) = conn.execute(
+            f'SELECT COUNT(*) FROM liveboard_records WHERE strftime(\'%H\', {clock}) + 0 IS NOT "Hour"'
+        ).fetchone()
+    finally:
+        conn.close()
+    assert bad == 0

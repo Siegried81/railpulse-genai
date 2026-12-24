@@ -1,34 +1,25 @@
 # RailPulse AI: Intelligent Transit Insights
 
-I built an on-call Railway Operations Assistant. Station managers ask questions about Belgian rail
-delays in plain language and get answers backed by SQL, with a short tactical recommendation. It runs
-on Groq's free tier by default (`LLM_PROVIDER=groq`). With `LLM_PROVIDER=auto`, the `.env.example`
-setting, Groq answers first and SambaNova, DeepSeek, OpenRouter and a local Ollama take over in that
-order when it can't.
+Station managers ask questions about Belgian rail delays in plain language, in English or French, and
+get an answer backed by SQL plus a short recommendation.
 
 ## Overview
 
-- **Type:** Learning challenge (solo)
-- **Duration:** 5 days
-- **Stack:** Python, SQLite, Streamlit, FastAPI, LLM via Groq, SambaNova or OpenRouter (free tiers), DeepSeek (paid API) or Ollama (local)
-- **Data source:** exported from my RailPulse Power BI dashboard (Sprint 3), itself fed by my Azure ingestion pipeline (Sprint 2)
-- **Power BI dashboard:** [`powerbi/railpulse.pbix`](powerbi/railpulse.pbix), the same 99,014 stop events as the SQLite database, with Explorer and Station Drill-down pages (slicers, category → route → station and day → hour drill-downs). Source project, queries and data: [railpulse_power-bi](https://github.com/Siegried81/railpulse_power-bi)
-- **Live demo:** chat on [Streamlit](https://railpulse-genai.streamlit.app/) or [Render](https://railpulse-genai-1.onrender.com/), HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs) (`/ask` needs a key). Free tier: the first request after a quiet spell takes about 50 s.
+- **Type:** solo learning challenge, 5 days
+- **Stack:** Python, SQLite, Streamlit, FastAPI, and an LLM from Groq, SambaNova or OpenRouter (free tiers), DeepSeek (paid) or Ollama (local)
+- **Data:** 99,014 train stops from 2026-07-27 to 2026-08-07, exported from my [Power BI dashboard](https://github.com/Siegried81/railpulse_power-bi) (a copy is in [`powerbi/railpulse.pbix`](powerbi/railpulse.pbix)), itself fed by my Azure pipeline
+- **Live demo:** chat on [Streamlit](https://railpulse-genai.streamlit.app/) or [Render](https://railpulse-genai-1.onrender.com/), HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs) (`/ask` needs a key). The first request after a quiet spell takes about 50 s.
 
 ## Features
 
-- **Text-to-SQL.** One LLM call turns the question into a single SQLite `SELECT`, which runs on a read-only connection.
-- **RailPulse Consultant.** A second call turns the rows into a short operational recommendation instead of a raw table.
-- **Measured accuracy.** `scripts/eval_text_to_sql.py` scores the SQL step on 40 golden questions by running the model's query and a reference query and comparing the results. Live on Groq `gpt-oss-120b`, 2026-11-23: 40/40, and 33/33 on the
-  questions that are not in the few-shot examples (`reports/eval_text_to_sql.md`). The run before it
-  scored 39/40; the miss came from the prompt, see Known Limitations.
-- **Safety guardrails.** Only one `SELECT` gets through. Write keywords, comments, SQLite internals and a few dangerous functions are blocked, every table after `FROM`/`JOIN` must be one of the five real tables, and every quoted column must exist in a table the query reads. The connection itself is read-only, with a 5 s budget and a 500-row cap.
-- **No invented figures.** Every number in an answer must appear in the question or in the result rows the model was shown, except clock times and 0, 1, 2, 5, 15 and 100 (severity band limits, counting, "100%"). The SQL is not counted as evidence: a `/ 60.0` in the query does not make "60 minutes" true. An answer that fails is regenerated, and if it still fails the UI says which figures could not be checked; `/ask` returns them in an `ungrounded` list for the client to show. It's a heuristic: a number written as a word ("seven minutes") isn't checked, so an empty list doesn't prove the answer.
-- **Minutes, not seconds.** Delays are stored in seconds and converted to minutes in Python before anyone, the model included, sees them.
-- **Several LLM providers, one switch.** `LLM_PROVIDER` picks Groq, SambaNova, DeepSeek, OpenRouter or Ollama with no code change. In `auto` mode a rate-limited, cut-off or malformed answer moves on to the next provider, and every answer records which provider and model wrote it.
-- **Audit log.** `query_audit.log` gets one line per query (run, blocked or timed out) and one per LLM call, with provider, model, a hash of the prompt, latency, token counts and outcome. Prompt text is not logged.
-- **Chat UI.** Example questions in the sidebar, SQL and CSV export on every answer, an SNCB-inspired navy and grey theme.
-- **Weekly executive brief.** `scripts/generate_weekly_report.py` computes the week's top delay anomalies, on-time rate and worst station in SQL, then has the LLM write a Markdown brief in `reports/`. The same figure check applies; a brief that fails it is not written.
+- **Two LLM calls per question.** The first writes one SQLite `SELECT`. The second turns the rows into a short recommendation.
+- **Measured accuracy.** `scripts/eval_text_to_sql.py` runs the model's query and a reference query on 41 questions and compares the results. Live on Groq `gpt-oss-120b` on 2026-12-24: 40/41, and 33/34 on those not copied from the prompt's examples ([report](reports/eval_text_to_sql.md)).
+- **SQL guardrails.** One `SELECT` only, on the five known tables, with every quoted column checked against the tables the query reads. The connection is read-only, with a 5 s budget and a 500-row cap.
+- **Figure check.** Every number in an answer must come from the question or the rows the model saw, except clock times and 0, 1, 2, 5, 15 and 100. An answer that fails is regenerated. If it still fails, the page names the unchecked figures and `/ask` lists them in `ungrounded`.
+- **Minutes, not seconds.** Answers, tables and CSV files show minutes. Python converts whatever the SQL leaves in seconds.
+- **Several providers.** `LLM_PROVIDER` picks one. `auto` moves on to the next when one fails, and every answer names the model that wrote it.
+- **Audit log.** `query_audit.log` records each query and each LLM call (model, prompt hash, latency, tokens, outcome), never the prompt text.
+- **Weekly brief.** `scripts/generate_weekly_report.py` computes the week's figures in SQL and has the LLM write a Markdown brief in `reports/`. A brief that fails the figure check is not written.
 
 ## Screenshots
 
@@ -65,68 +56,34 @@ pip install -r requirements.txt
 
 ### 2. Build the database (optional)
 
-The repo ships `data/railpulse_ai.db`, so skip this unless you want to rebuild it from your own
-export. Put the CSVs (`liveboard_records.csv`, `stations.csv`, `routes.csv`, `trips.csv`,
-`vehicles.csv`) in `data/` and run:
+The repo ships `data/railpulse_ai.db` (42 MB). To rebuild it from your own export, put
+`liveboard_records.csv`, `stations.csv`, `routes.csv`, `trips.csv` and `vehicles.csv` in `data/` and run:
 
 ```bash
 python scripts/build_database.py
 ```
 
-The new database is built in a temporary file and checked first: one row per stop event, no missing
-key or delay, every "Delay Severity" label inside its delay range, ISO dates, and the same columns the
-guardrails allow. Only a build that passes every check replaces `data/railpulse_ai.db`; a failed one
-leaves the old database where it was. A missing CSV fails the build.
+The new database replaces the old one only if every check passes (one row per stop, no missing key or
+delay, severity labels that match their delay, ISO dates, expected columns). A missing CSV fails the build.
 
 ### 3. Configure your LLM provider
 
-You need at least one key (or a local Ollama) before the app can answer anything. Copy
-`.env.example` to `.env` and pick a provider.
+Copy `.env.example` to `.env` and fill in at least one key, or run Ollama locally.
 
-**Groq (hosted free tier, the default)**
-```
-LLM_PROVIDER=groq
-GROQ_API_KEY=your_key_here
-GROQ_MODEL=openai/gpt-oss-120b
-```
-One Text-to-SQL prompt is about 3.7K tokens (3,732 to 3,747 measured). Groq's free tier caps
-`gpt-oss-120b` at 8K tokens a minute and 200,000 tokens a day, which is about 50 questions a day.
+| `LLM_PROVIDER` | What you need |
+|---|---|
+| `groq` (default when unset) | `GROQ_API_KEY`, free tier |
+| `sambanova` | `SAMBANOVA_API_KEY`, free tier |
+| `deepseek` | `DEEPSEEK_API_KEY`, paid |
+| `openrouter` | `OPENROUTER_API_KEY`, free tier. Keep `openrouter/free`: its free model IDs change often |
+| `ollama` | `ollama pull llama3.2:3b`, no key |
+| `auto` (set in `.env.example`) | tries Groq, SambaNova, DeepSeek, OpenRouter, then Ollama |
 
-**Auto (Groq, then SambaNova, DeepSeek, OpenRouter, Ollama)**
-```
-LLM_PROVIDER=auto
-GROQ_API_KEY=your_key_here
-SAMBANOVA_API_KEY=your_key_here
-DEEPSEEK_API_KEY=your_key_here
-```
-A provider is skipped when it fails, is rate-limited, sends a malformed reply or stops at its token
-limit before finishing. SambaNova comes second because its free tier has its own quota, so a Groq
-rate limit doesn't spend paid DeepSeek credit. SambaNova without a key is skipped before any request;
-DeepSeek and OpenRouter without a key cost one rejected request each before the chain moves on. When
-every provider fails and at least one was only rate-limited, the call waits and tries again.
+`anthropic` also works; I used it for prototyping only.
 
-**OpenRouter (hosted free tier)**
-
-Sign in at [openrouter.ai/keys](https://openrouter.ai/keys):
-```
-LLM_PROVIDER=openrouter
-OPENROUTER_API_KEY=your_key_here
-OPENROUTER_MODEL=openrouter/free
-```
-`openrouter/free` is OpenRouter's own auto-router. Its free model IDs rotate and get delisted often,
-so pinning one risks a 404 later.
-
-**Ollama (fully local, no signup)**
-```bash
-ollama pull llama3.2:3b
-```
-```
-LLM_PROVIDER=ollama
-OLLAMA_MODEL=llama3.2:3b
-```
-
-`LLM_PROVIDER=anthropic` also exists in `app/config.py`. I used it for quick prototyping only; it is
-not part of the free, open-source path.
+Groq's free tier allows 8K tokens a minute, 200,000 tokens a day and 100 requests a day on
+`gpt-oss-120b` (checked 2026-12-23). The SQL prompt is about 3.9K tokens (3,966 measured on one question,
+2026-12-24). With the second call that makes about 40 questions a day.
 
 ### 4. Run the app
 
@@ -148,20 +105,15 @@ python -m uvicorn api.main:app --port 8003
 - `GET /api/config`: provider and model in use, no keys
 - `POST /ask` with `{"question": "..."}`: the answer, SQL, rows, who answered and any ungrounded figures
 
-Before you expose it, set `RAILPULSE_API_KEY` (callers send it as `X-API-Key`) and
-`RAILPULSE_RATE_LIMIT_PER_MINUTE`. Both are off by default; `/api/health` stays open. The Docker image
-does not include the API.
+Before you expose it, set `RAILPULSE_API_KEY` (sent as `X-API-Key`) and
+`RAILPULSE_RATE_LIMIT_PER_MINUTE`. Both are off by default. The Docker image does not include the API.
 
 ## Deployment
 
-Live off `main`, free tier:
+The chat and the API run off `main` on free tiers (links above). Start commands, variables and what the
+key protects are in [`docs/deep-dive.md`](docs/deep-dive.md). Keys live in each platform's dashboard.
 
-- chat UI on [Streamlit Community Cloud](https://railpulse-genai.streamlit.app/) and [Render](https://railpulse-genai-1.onrender.com/), open to anyone with the link
-- HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs), where `/ask` needs an `X-API-Key`
-
-Keys live in each platform's dashboard, never in the repo. Start commands, environment variables and what the key protects: [`docs/deep-dive.md`](docs/deep-dive.md).
-
-GitHub Actions runs ruff and the test suite on every push. `publish.yml` runs that same job first and only builds and pushes the Docker image when it passes.
+GitHub Actions runs ruff and the tests on every push. The Docker image is built and pushed only when they pass.
 
 ## Project Structure
 
@@ -178,7 +130,7 @@ GitHub Actions runs ruff and the test suite on every push. `publish.yml` runs th
 ├── api/
 │   └── main.py             # FastAPI: GET /api/health, GET /api/config, POST /ask (optional key + rate limit)
 ├── evals/
-│   └── text_to_sql_golden.json   # 40 questions with reference SQL or an expected NO_QUERY
+│   └── text_to_sql_golden.json   # 41 questions with reference SQL or an expected NO_QUERY
 ├── scripts/
 │   ├── build_database.py         # CSV -> SQLite, with polling dedup and post-build checks
 │   ├── eval_text_to_sql.py       # execution-accuracy eval (offline by default, --live spends quota)
@@ -188,6 +140,8 @@ GitHub Actions runs ruff and the test suite on every push. `publish.yml` runs th
 │   └── spark_aggregate.py        # PySpark mirror of the snapshot dedup, local mode
 ├── tests/                  # offline pytest suite (all LLM calls mocked)
 ├── test_pipeline.py        # live smoke test against the configured LLM
+├── .python-version         # Python 3.11, read by Render
+├── .pre-commit-config.yaml # gitleaks secret scan before each commit
 ├── ruff.toml               # lint rules CI enforces
 ├── requirements.txt        # app runtime deps
 ├── requirements-dev.txt    # + pytest, pytest-cov, ruff, httpx (TestClient), debugpy
@@ -202,33 +156,33 @@ GitHub Actions runs ruff and the test suite on every push. `publish.yml` runs th
 ### Tests and evaluation
 
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt pre-commit
+pre-commit install                          # gitleaks scan before each commit
 python -m ruff check .
 python -m pytest
 python scripts/eval_text_to_sql.py          # offline: every reference query still runs
 ```
 
-The suite runs offline: every provider call is mocked and outside connections are blocked, so a test
-that forgets a mock fails instead of spending quota. `test_pipeline.py`, `scripts/red_team.py` and
-`scripts/eval_text_to_sql.py --live` call the real LLM and spend quota. The Spark mirror's tests skip
-unless you `pip install -r requirements-spark.txt` and have Java 17 or newer (`JAVA_HOME` or PATH).
-On 2026-11-23 the mirror ran on the full export: 980,868 snapshots to 99,014 stop events, the same
-99,014 `record_id`s the pandas build keeps, in 31 s in local mode. On Windows, Spark can compute but
-cannot write its output without Hadoop's `winutils.exe`; run the CLI from WSL or Linux.
+The tests mock every LLM call and block outside connections. `test_pipeline.py`, `scripts/red_team.py`
+and `scripts/eval_text_to_sql.py --live` call the real LLM and spend quota.
+
+The Spark tests skip unless you install `requirements-spark.txt` and have Java 17 or newer. On 2026-11-23
+the Spark mirror reduced the full export from 980,868 snapshots to the same 99,014 stops as pandas, in
+31 s. On Windows it can't write its output without Hadoop's `winutils.exe`: run it from WSL or Linux.
 
 ## Data Schema
 
-I load 5 tables into SQLite from my Power BI export.
+Five tables, loaded from the Power BI export.
 
-**`liveboard_records`** (main table, 99,014 rows after dedup): one row per train stop event
+**`liveboard_records`** (99,014 rows): one row per train stop. Station and vehicle details are already in
+it, so most questions need no JOIN.
 `record_id`, `station_id`, `vehicle_id`, `platform`, `scheduled_time`, `delay_seconds`,
 `canceled`, `pulled_at`, `stations.station_id`, `Stations Name`, `stations.standard_name`,
 `stations.latitude`, `stations.longitude`, `stations.wheelchair_boarding`, `stations.location_type`,
 `vehicles.vehicle_id`, `vehicles.vehicle_type`, `vehicles.direction`, `Hour`, `day_of_week`,
 `day_number`, `Delay Severity`, `Scheduled Date`
 
-`stations.station_id` and `vehicles.vehicle_id` are copies of `station_id` and `vehicle_id`, equal on
-every row.
+`scheduled_time` and `pulled_at` are `DD/MM/YYYY HH:MM` text; `Scheduled Date` is ISO.
 
 **`stations`**: station reference data
 `station_id`, `name`, `stations names`, `latitude`, `longitude`, `wheelchair_boarding`, `location_type`
@@ -243,59 +197,41 @@ every row.
 **`vehicles`**: vehicle reference
 `vehicle_id`, `vehicle_type`, `direction`
 
-> `liveboard_records` is already denormalized with station and vehicle info joined in,
-> so most questions need no JOIN.
-
 ## Key Challenges
 
-- **Massive duplicate polling records.** `liveboard_records` comes from continuous GTFS-Realtime
-  polling: a stop that is still upcoming gets captured again on every poll until the train leaves.
-  That gave 980,868 raw rows for 99,014 distinct stop events, and a stop polled more often weighed
-  more in every on-time rate, ranking and average. `scripts/build_database.py` keeps only the latest
-  snapshot per stop event `(vehicle_id, station_id, Scheduled Date)`, chosen by `pulled_at`. A first
-  version keyed on `(vehicle_id, Scheduled Date)` kept one station per train per day and silently
-  dropped about 87% of real stops from every station figure.
-- **A JOIN that dropped 13.6% of the data.** 13,453 of the 99,014 stop events have a `vehicle_id`
-  with no matching `trip_id`. The train-category example in the prompt used a plain JOIN, so those
-  stops vanished from every category figure without a word. It is now a `LEFT JOIN` that shows them
-  as 'Unknown', and a test stops a plain JOIN on `trips` from coming back.
-- **Free-tier LLM instability.** Groq's signup was broken for the whole class, so I added
-  OpenRouter. Its auto-router sometimes picked a reasoning model that dumped its chain of thought into
-  the answer, or spent its whole token budget before writing any SQL. Passing
-  `reasoning: {exclude: true}` and never using the `reasoning` field as an answer fixed it. Later,
-  the first live runs of the eval were refused with a 429 on almost every call. The code threw away
-  the provider's reason; once it was kept, it named the real limit: 200,000 tokens a day per Groq
-  account, shared by every key of that account. The eval also used to count those refusals as wrong
-  answers ("2/40"); a case the model never answered is now "not measured" and stays out of the score.
-- **Windows `ModuleNotFoundError`.** `streamlit run app/streamlit_app.py` sometimes failed to
-  resolve the `app` package on Windows. `python -m streamlit run ...` fixed it.
+- **Duplicate polling.** The feed captures a stop again on every poll until the train leaves: 980,868 raw
+  rows for 99,014 stops, which skewed every average. `scripts/build_database.py` keeps the latest snapshot
+  per train, station and date. A first version left the station out of the key and lost about 87% of the stops.
+- **A JOIN that dropped 13.6% of the data.** 13,453 stops have a `vehicle_id` with no matching `trip_id`,
+  so a plain JOIN removed them from every train-category figure. It is now a `LEFT JOIN` that shows them as
+  'Unknown', and a test keeps it that way.
+- **Quota errors that looked like wrong answers.** The first live eval read "2/40" because Groq had refused
+  the calls: its daily cap is per account, not per key. A question the model never answered now counts as
+  "not measured".
+- **"The most delays".** The prompt first used a count of delayed stops, which follows traffic: S trains
+  came first with 21,763 delayed stops out of 34,499. It now means the highest average delay, with at least
+  100 stops. That fix took the eval from 39/40 to 40/40.
 
 ## Known Limitations
 
-- **"Today", "this week", "recently"** mean the most recent date in the data
-  (`MAX("Scheduled Date")`), not the calendar date. The data is a fixed snapshot, 2026-07-27 to
-  2026-08-07, so the real current date would always return zero rows.
-- **Platform-level data** is empty at ingestion. Platform questions are answered at station level,
-  and the answer says so.
-- **Direction-level data** is empty for every record; direction questions are declined.
-- **Cancellations** (`canceled`) are 0 for every record. The source feed does not report them, so
-  "0 canceled trains" is a gap in the feed, not a perfect record, and the assistant says so.
-- **Wheelchair accessibility** is NULL for every station in this feed.
-- **Train category** is unknown for 13.6% of stop events (no matching trip); they appear as 'Unknown'.
-- **The SQL score is 40 questions, one run.** 40/40 live is a small sample on questions written
-  by the same person as the prompt, not a guarantee on any question. A live run costs about 150K
-  Groq tokens, most of one account's daily cap. The first run missed one case: the few-shot read
-  "the most delays" as a count of delayed stops for the hour and as an average for the train
-  category, and the model used the count for both. A count follows traffic (S trains "won" with
-  21,763 delayed stops because they make 34,499 stops), so the prompt now defines it as the highest
-  average delay, with the same 100-stop minimum as station rankings.
-- **`WITH ... SELECT` (CTE) queries are not supported.** The guardrails accept a single plain
-  `SELECT`; a CTE is rejected with a clear message and the model is asked again.
-- **Answers can differ between providers.** In `auto` mode the provider that answers depends on
-  quotas at that moment, so the same question can get different wording or rounding. Each answer
-  names the model that wrote it.
-- **The figure check has known gaps.** A whole number passes when it is within 0.5 of a real value
-  ("5" for 4.6), and a date is checked as three separate numbers.
+- **Fixed snapshot.** "Today" and "this week" are anchored on the last date in the data, 2026-08-07.
+- **Empty in the feed:** platform, direction, wheelchair access and cancellations (0 on every row). The
+  assistant declines or says so, and answers platform questions at station level.
+- **Small eval.** I wrote both the 41 questions and the prompt. A full live run costs about 166K Groq
+  tokens, most of a day's cap.
+- **Quiet groups can go missing.** The 100-stop minimum is meant for rankings, but the model sometimes
+  applies it to a plain list. This is the one failure of the last eval: the average delay per hour left out
+  23:00, which has 56 stops.
+- **No CTE.** A `WITH ... SELECT` query is refused and the model is asked again.
+- **Figure check gaps.** A whole number passes within 0.5 of a real value ("5" for 4.6), a date is checked
+  as three separate numbers, and a number written as a word ("seven minutes") is not checked.
+- **English refusals.** A question the data can't answer gets a reply that starts in English, even when it
+  was asked in French.
+- **Wording varies** with the provider that answers in `auto` mode.
+
+## License
+
+Code: MIT ([`LICENSE`](LICENSE)). It does not cover the SNCB data in `data/`, which keeps its source's terms.
 
 ## Author
 

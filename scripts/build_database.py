@@ -108,7 +108,7 @@ def restore_planned_time(df: pd.DataFrame) -> pd.DataFrame:
     if "day_of_week" in out.columns:
         out["day_of_week"] = planned.dt.day_name().where(planned.notna(), df["day_of_week"])
     if "day_number" in out.columns:
-        out["day_number"] = (planned.dt.dayofweek + 1).where(planned.notna(), df["day_number"])
+        out["day_number"] = (planned.dt.day_of_week + 1).where(planned.notna(), df["day_number"])
     return out
 
 

@@ -2,6 +2,8 @@
 Tests for app/sql_utils.py: SQL extraction and the consultant input builder.
 """
 
+import pytest
+
 from app.sql_utils import (
     CONSULTANT_MAX_ROWS,
     build_consultant_input,
@@ -190,3 +192,23 @@ def test_grounding_source_leaves_the_sql_out_but_keeps_the_same_results():
     assert "60.0" not in source and "100" not in source
     assert source.splitlines()[-1] == full.splitlines()[-1]
     assert "top 3?" in source
+
+
+@pytest.mark.parametrize(
+    "phrase", ["un train sur quatre", "trois sur cinq", "deux fois plus", "la moitié", "un quart"]
+)
+def test_derived_figures_in_french_words_are_flagged(phrase):
+    assert ungrounded_figures(f"Environ {phrase} des arrêts sont concernés.", "Results: []") == [phrase]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Le train a un quart d'heure de retard.",
+        "C'est une moyenne sur sept jours.",
+        "Il y a un retard sur deux voies.",
+        "Il y a un train sur deux voies.",
+    ],
+)
+def test_ordinary_french_wording_is_not_a_proportion(answer):
+    assert ungrounded_figures(answer, "Results: []") == []

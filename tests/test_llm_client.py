@@ -14,9 +14,10 @@ from app.llm_client import LLMConnectionError, LLMRateLimitError, call_llm_until
 class FakeResponse:
     """Minimal stand-in for requests.Response."""
 
-    def __init__(self, status_code: int, payload: dict | None = None):
+    def __init__(self, status_code: int, payload: dict | None = None, headers: dict | None = None):
         self.status_code = status_code
         self._payload = payload or {}
+        self.headers = headers or {}
 
     def raise_for_status(self):
         if self.status_code >= 400:
@@ -116,3 +117,95 @@ def test_strip_keeps_numbered_list_in_weekly_report():
 def test_strip_keeps_numbered_list_in_consultant_answer():
     answer = "The three most delayed stations are:\n1. Gouvy\n2. Jurbise\n3. Charleroi-Central"
     assert llm_client._strip_reasoning_leak(answer) == answer
+
+
+def test_the_wait_is_the_one_the_provider_asks_for(monkeypatch, fake_post):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1", "k2"])
+    slept = []
+    monkeypatch.setattr(llm_client.time, "sleep", slept.append)
+    queue, _ = fake_post
+    queue.extend([
+        FakeResponse(429, headers={"retry-after": "20"}),
+        FakeResponse(429, headers={"retry-after": "12.5"}),
+        FakeResponse(200, OK_PAYLOAD_BY_PROVIDER["groq"]),
+    ])
+    assert call_llm_until("sys", "user", is_valid=lambda s: True) == "SELECT 1;"
+    assert slept == [12.5]
+
+
+def test_a_spent_daily_quota_is_raised_without_waiting(monkeypatch, fake_post):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(llm_client.time, "sleep", lambda s: pytest.fail("should not wait"))
+    queue, calls = fake_post
+    queue.append(FakeResponse(429, headers={"retry-after": "1800"}))
+    with pytest.raises(LLMRateLimitError):
+        call_llm_until("sys", "user", is_valid=lambda s: True)
+    assert len(calls) == 1
+
+
+def test_the_waits_of_one_call_add_up_to_the_maximum_at_most(monkeypatch, fake_post):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+    slept = []
+    monkeypatch.setattr(llm_client.time, "sleep", slept.append)
+    queue, _ = fake_post
+    queue.extend([FakeResponse(429, headers={"retry-after": "20"})] * 2)
+    with pytest.raises(LLMRateLimitError):
+        call_llm_until("sys", "user", is_valid=lambda s: True)
+    assert slept == [20]
+
+
+@pytest.mark.parametrize("groq_wait, expected", [("20", 20), ("1800", 5)])
+def test_auto_waits_for_the_provider_that_gave_a_usable_delay(monkeypatch, groq_wait, expected):
+    # OpenRouter gives no delay: its assumed 5 s must not replace Groq's 20 s,
+    # but it is the one to wait for when Groq's daily quota is spent.
+    monkeypatch.setattr(config, "LLM_PROVIDER", "auto")
+    monkeypatch.setattr(config, "AUTO_PROVIDER_ORDER", ("groq", "openrouter"))
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+
+    def _post(url, **kwargs):
+        return FakeResponse(429, headers={"retry-after": groq_wait} if "groq" in url else {})
+
+    monkeypatch.setattr(llm_client.requests, "post", _post)
+    with pytest.raises(LLMRateLimitError) as e:
+        llm_client.call_llm("sys", "user")
+    assert e.value.retry_after == expected
+
+
+def test_a_long_rate_limit_says_how_long(monkeypatch, fake_post):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+    queue, _ = fake_post
+    queue.append(FakeResponse(429, headers={"retry-after": "1800"}))
+    with pytest.raises(LLMRateLimitError, match="in about 30 min"):
+        llm_client.call_llm("sys", "user")
+
+
+@pytest.mark.parametrize("failure", [
+    FakeResponse(429, headers={"retry-after": "1800"}),
+    FakeResponse(500),
+])
+def test_an_answer_already_written_survives_a_failed_retry(monkeypatch, fake_post, failure):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+    queue, _ = fake_post
+    queue.extend([FakeResponse(200, OK_PAYLOAD_BY_PROVIDER["groq"]), failure])
+    answer = call_llm_until("sys", "user", is_valid=lambda s: False)
+    assert answer == "SELECT 1;"
+    assert answer.answered_by.startswith("groq")
+
+
+@pytest.mark.parametrize("second", [
+    FakeResponse(429, headers={"retry-after": "1800"}),
+    FakeResponse(403),
+])
+def test_the_groq_error_talks_about_the_key_that_frees_first(monkeypatch, fake_post, second):
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1", "k2"])
+    monkeypatch.setattr(llm_client, "_groq_key_index", 0)
+    queue, _ = fake_post
+    queue.extend([FakeResponse(429, headers={"retry-after": "10"}), second])
+    with pytest.raises(LLMRateLimitError, match="in about 10 s") as e:
+        llm_client.call_llm("sys", "user")
+    assert e.value.retry_after == 10

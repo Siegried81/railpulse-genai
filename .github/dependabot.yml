@@ -17,7 +17,8 @@ updates:
 
   # The pins in requirements.txt are tested on Python 3.11 (CI and the image
   # both use it), so the base image only takes 3.11 patch updates. Moving to
-  # 3.12+ is a deliberate change: bump CI and the Dockerfile together.
+  # 3.12+ is a deliberate change: bump CI, the Dockerfile and
+  # .python-version (Render) together.
   - package-ecosystem: "docker"         # base image in Dockerfile
     directory: "/"
     schedule: { interval: "monthly" }

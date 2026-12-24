@@ -48,8 +48,8 @@ from pyspark.sql import functions as F
 from pyspark.sql.window import Window
 
 
-# The reference key and sort column. Kept as a module constant so the test and
-# any caller use exactly the pin in build_database.py, not a retyped copy.
+# The reference key and sort column, copied from build_database.py so this file
+# needs no pandas. tests/test_spark_aggregate.py fails if the two differ.
 STOP_EVENT_KEY: list[str] = ["vehicle_id", "station_id", "Scheduled Date"]
 SNAPSHOT_SORT_COL: str = "pulled_at"
 

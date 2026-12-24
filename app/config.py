@@ -23,7 +23,7 @@ def _numbered_keys(name: str, environ=os.environ) -> list[str]:
     while f"{name}_{i}" in environ:
         keys.append(environ[f"{name}_{i}"])
         i += 1
-    return [k for k in keys if k]
+    return [k.strip() for k in keys if k.strip()]
 
 
 # --- LLM provider switch ------------------------------------------------
@@ -37,29 +37,28 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq")
 AUTO_PROVIDER_ORDER = ("groq", "sambanova", "deepseek", "openrouter", "ollama")
 
 # --- DeepSeek (hosted, OpenAI-compatible) ---------------------------------
-DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
+DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
 
 # --- Anthropic (used for fast prototyping only, not the open-source path)
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
 ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 
 # --- Ollama (local, free, open-source) -----------------------------------
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 
 # --- Groq (free-tier hosted open-source models) --------------------------
-GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_API_KEYS = _numbered_keys("GROQ_API_KEY")  # GROQ_API_KEY, GROQ_API_KEY_2, ...
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 
 # --- OpenRouter (free-tier hosted, OpenAI-compatible) ---------------------
-OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free")
 
 # --- SambaNova Cloud (free tier, OpenAI-compatible) -----------------------
-SAMBANOVA_API_KEY = os.getenv("SAMBANOVA_API_KEY", "")
+SAMBANOVA_API_KEY = os.getenv("SAMBANOVA_API_KEY", "").strip()
 SAMBANOVA_URL = os.getenv("SAMBANOVA_URL", "https://api.sambanova.ai/v1/chat/completions")
 SAMBANOVA_MODEL = os.getenv("SAMBANOVA_MODEL", "DeepSeek-V3.1")
 

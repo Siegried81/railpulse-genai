@@ -81,7 +81,19 @@ class LLMRateLimitError(LLMConnectionError):
     A subclass rather than a message check, so call_llm_until() can recognise
     a rate limit the same way whatever wording each provider's error uses,
     while existing callers that catch LLMConnectionError keep working.
+    `retry_after` is how many seconds the provider asks to wait, 5 when it
+    does not say.
     """
+
+    def __init__(self, message: str, retry_after: float = 5.0):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+# Longest total wait, per call_llm_until(), worth making a person sit through.
+# A per-minute limit usually clears within it; a spent daily quota does not, so
+# that one is raised at once.
+MAX_RATE_LIMIT_WAIT_SECONDS = 30
 
 
 # First-line openers of the leaked planning preamble ("I need to: 1. ... 2. ...").
@@ -173,27 +185,36 @@ def call_llm_until(
     the time. Returns the last attempt's output even if never valid, so
     the caller can still surface a clean error instead of hanging forever.
 
-    A 429 rate-limit error gets one short backoff-and-retry per attempt
-    (free tiers are commonly capped around 20 requests/minute); any other
-    LLMConnectionError (bad key, backend down, etc.) is re-raised right
-    away since retrying won't fix it.
+    A 429 rate-limit error waits as long as the provider asks, then retries,
+    unless the waits add up to more than MAX_RATE_LIMIT_WAIT_SECONDS; any other
+    LLMConnectionError (bad key, backend down, etc.) is not retried, since
+    that won't fix it. When the retries stop on an error, an earlier answer
+    that failed is_valid is returned rather than lost: the caller already
+    handles one, e.g. by naming its unchecked figures.
     """
     result = LLMAnswer("", None)
+    waited = 0.0
     for attempt in range(max_attempts):
         try:
             result = call_llm(system_prompt, user_prompt, stop=stop, max_tokens=max_tokens, _attempt=attempt)
-        except LLMRateLimitError:
-            if attempt < max_attempts - 1:
-                time.sleep(5)
-                continue
-            raise
+        except LLMConnectionError as e:
+            wait = e.retry_after if isinstance(e, LLMRateLimitError) else float("inf")
+            waited += wait
+            if attempt == max_attempts - 1 or waited > MAX_RATE_LIMIT_WAIT_SECONDS:
+                if result:
+                    return result
+                raise
+            time.sleep(wait)
+            continue
         if is_valid(result):
             return result
     return result
 
 
-def _model_of(provider: str) -> str:
+def model_of(provider: str) -> str:
+    """Model name for a provider, or the fallback order for "auto"."""
     return {
+        "auto": " → ".join(config.AUTO_PROVIDER_ORDER),
         "deepseek": config.DEEPSEEK_MODEL,
         "groq": config.GROQ_MODEL,
         "ollama": config.OLLAMA_MODEL,
@@ -225,8 +246,10 @@ def _call_one_provider(
     """Call one provider, log one LLM_CALL line, and return the answer text.
 
     A response body that does not have the expected shape (a KeyError, an
-    IndexError, invalid JSON...) is turned into an LLMConnectionError, so
-    "auto" falls back to the next provider instead of crashing on it.
+    IndexError, invalid JSON...) or a request error the provider function did
+    not handle (a body cut off mid-transfer) is turned into an
+    LLMConnectionError, so "auto" falls back to the next provider instead of
+    crashing on it.
     """
     providers = {
         "deepseek": _call_deepseek,
@@ -237,7 +260,7 @@ def _call_one_provider(
         "anthropic": _call_anthropic,
     }
     if provider not in providers:
-        raise ValueError(f"Unknown LLM_PROVIDER: {provider}")
+        raise LLMConnectionError(f"Unknown LLM_PROVIDER: {provider}")
 
     started = time.monotonic()
     usage: dict = {}
@@ -245,14 +268,19 @@ def _call_one_provider(
     try:
         try:
             text, usage = providers[provider](system_prompt, user_prompt, stop, max_tokens)
-        except (KeyError, IndexError, TypeError, ValueError) as e:
-            raise LLMConnectionError(f"{provider} returned a malformed response: {e!r}") from e
+        except (requests.exceptions.RequestException, KeyError, IndexError, TypeError, ValueError) as e:
+            # Only the type, and no chained traceback: for a key that is not a
+            # valid HTTP header, the exception text holds the key itself, and
+            # this message reaches the public chat, the API and the audit log.
+            raise LLMConnectionError(
+                f"{provider} call failed or returned a malformed response ({type(e).__name__})."
+            ) from None
     except LLMConnectionError as e:
         outcome = f"{type(e).__name__}: {str(e)[:400]}"
         raise
     finally:
         logger.info(
-            f"LLM_CALL | provider={provider} | model={_model_of(provider)}"
+            f"LLM_CALL | provider={provider} | model={model_of(provider)}"
             f" | prompt_sha={_prompt_hash(system_prompt, user_prompt)} | attempt={attempt}"
             f" | latency_ms={round((time.monotonic() - started) * 1000)}"
             f" | prompt_tokens={usage.get('prompt_tokens')}"
@@ -282,7 +310,7 @@ def _call_llm_cached(
     """
     if provider != "auto":
         text = _call_one_provider(provider, system_prompt, user_prompt, stop, max_tokens, _attempt)
-        return text, f"{provider} · {_model_of(provider)}"
+        return text, f"{provider} · {model_of(provider)}"
 
     errors: list[tuple[str, LLMConnectionError]] = []
     for candidate in config.AUTO_PROVIDER_ORDER:
@@ -292,12 +320,27 @@ def _call_llm_cached(
             logger.info(f"LLM_FALLBACK | provider={candidate} | error={e}")
             errors.append((candidate, e))
             continue
-        return text, f"{candidate} · {_model_of(candidate)}"
+        return text, f"{candidate} · {model_of(candidate)}"
 
     summary = " | ".join(f"{name}: {e}" for name, e in errors)
-    if any(isinstance(e, LLMRateLimitError) for _, e in errors):
-        raise LLMRateLimitError(f"No provider answered and at least one is rate-limited. {summary}")
+    waits = [e.retry_after for _, e in errors if isinstance(e, LLMRateLimitError)]
+    if waits:
+        # The longest wait still worth making, not the shortest: a provider that
+        # gives no delay counts as 5 s, which would retry before Groq is free.
+        wait = max((w for w in waits if w <= MAX_RATE_LIMIT_WAIT_SECONDS), default=min(waits))
+        raise LLMRateLimitError(f"No provider answered and at least one is rate-limited. {summary}", wait)
     raise LLMConnectionError(f"No LLM provider answered. {summary}")
+
+
+def _rate_limit_error(name: str, response) -> LLMRateLimitError:
+    """The error for a 429, with the provider's reason and its Retry-After."""
+    detail = _error_detail(response)
+    try:
+        wait = max(0.0, float(response.headers["retry-after"]))
+    except (KeyError, ValueError):  # absent, or given as a date
+        return LLMRateLimitError(f"{name} rate limit hit. Wait a moment and try again.{detail}")
+    delay = f"{wait:.0f} s" if wait < 120 else f"{wait / 60:.0f} min"
+    return LLMRateLimitError(f"{name} rate limit hit. Try again in about {delay}.{detail}", wait)
 
 
 def _error_detail(response) -> str:
@@ -368,56 +411,96 @@ def _call_ollama(
     return data["message"]["content"].strip(), usage
 
 
-def _call_deepseek(
-    system_prompt: str, user_prompt: str, stop: tuple[str, ...] | None, max_tokens: int | None
-) -> tuple[str, dict]:
-    """Call DeepSeek's hosted API (OpenAI-compatible).
+class _LLMInvalidKeyError(LLMConnectionError):
+    """A provider rejected one specific API key: Groq then tries the next one."""
 
-    `stop` is passed through: DeepSeek returns its reasoning in a separate
-    reasoning_content field, and a ";" stop was checked not to cut the answer.
+
+def _call_openai_compatible(
+    name: str,
+    url: str,
+    api_key: str,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    stop: tuple[str, ...] | None,
+    max_tokens: int | None,
+    **extra,
+) -> tuple[str, dict]:
+    """POST one chat completion to an OpenAI-compatible API and map its errors.
+
+    Shared by DeepSeek, SambaNova, Groq and OpenRouter. `name` is the display
+    name; upper-cased it is also the prefix of the provider's variables in
+    .env. `extra` holds the payload fields only one provider needs.
     """
     payload = {
-        "model": config.DEEPSEEK_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0,
+        **extra,
     }
     if max_tokens:
         payload["max_tokens"] = max_tokens
     if stop:
         payload["stop"] = list(stop)
 
+    env = name.upper()
     try:
         response = requests.post(
-            f"{config.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions",
-            headers={"Authorization": f"Bearer {config.DEEPSEEK_API_KEY}"},
-            json=payload,
-            timeout=60,
+            url, headers={"Authorization": f"Bearer {api_key}"}, json=payload, timeout=60
         )
         response.raise_for_status()
+    except (requests.exceptions.InvalidHeader, UnicodeError):
+        # The key holds a character no HTTP header can carry. The exception
+        # text contains the key, so it is neither quoted nor chained.
+        raise _LLMInvalidKeyError(f"{name} API key has an invalid character (check {env}_API_KEY in .env).") from None
     except requests.exceptions.ConnectionError as e:
-        raise LLMConnectionError("Can't reach DeepSeek's API. Check your internet connection.") from e
+        raise LLMConnectionError(f"Can't reach {name}'s API. Check your internet connection.") from e
     except requests.exceptions.Timeout as e:
-        raise LLMConnectionError("DeepSeek API timed out after 60s.") from e
+        raise LLMConnectionError(f"{name} API timed out after 60s.") from e
     except requests.exceptions.HTTPError as e:
-        if response.status_code == 401:
-            raise LLMConnectionError("DeepSeek API key is missing or invalid (check DEEPSEEK_API_KEY in .env).") from e
-        if response.status_code == 402:
-            raise LLMConnectionError("DeepSeek account balance is insufficient.") from e
-        if response.status_code == 429:
-            raise LLMRateLimitError(f"DeepSeek rate limit hit. Wait a moment and try again.{_error_detail(response)}") from e
-        raise LLMConnectionError(f"DeepSeek API error (model '{config.DEEPSEEK_MODEL}'): {e}") from e
+        status = response.status_code
+        if status == 403:  # also a blocked network or model, so keep the provider's reason
+            raise _LLMInvalidKeyError(
+                f"{name} refused the request (HTTP 403).{_error_detail(response)}"
+                f" Check {env}_API_KEY in .env and the account's access to '{model}'."
+            ) from e
+        if status == 401:
+            raise _LLMInvalidKeyError(f"{name} API key is missing or invalid (check {env}_API_KEY in .env).") from e
+        if status == 402:
+            raise LLMConnectionError(f"{name} account balance is insufficient.") from e
+        if status == 404:
+            raise LLMConnectionError(f"{name} model '{model}' not found (check {env}_MODEL in .env): {e}") from e
+        if status == 429:
+            raise _rate_limit_error(name, response) from e
+        raise LLMConnectionError(f"{name} API error (model '{model}'): {e}") from e
 
     data = response.json()
-    return _complete_content(data, "DeepSeek", max_tokens), _openai_usage(data)
+    if "error" in data and data["error"]:  # OpenRouter reports some failures in a 200 body
+        raise LLMConnectionError(f"{name} API error.{_error_detail(response)}")
+    return _complete_content(data, name, max_tokens), _openai_usage(data)
+
+
+def _call_deepseek(
+    system_prompt: str, user_prompt: str, stop: tuple[str, ...] | None, max_tokens: int | None
+) -> tuple[str, dict]:
+    """Call DeepSeek's hosted API.
+
+    `stop` is passed through: DeepSeek returns its reasoning in a separate
+    reasoning_content field, and a ";" stop was checked not to cut the answer.
+    """
+    return _call_openai_compatible(
+        "DeepSeek", f"{config.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions",
+        config.DEEPSEEK_API_KEY, config.DEEPSEEK_MODEL, system_prompt, user_prompt, stop, max_tokens,
+    )
 
 
 def _call_sambanova(
     system_prompt: str, user_prompt: str, stop: tuple[str, ...] | None, max_tokens: int | None
 ) -> tuple[str, dict]:
-    """Call SambaNova Cloud (OpenAI-compatible chat completions).
+    """Call SambaNova Cloud.
 
     Second in "auto", after Groq: a free cloud tier with its own quota, so a
     Groq rate limit does not have to fall through to the paid DeepSeek
@@ -426,41 +509,10 @@ def _call_sambanova(
     """
     if not config.SAMBANOVA_API_KEY:
         raise LLMConnectionError("No SambaNova API key configured (set SAMBANOVA_API_KEY in .env).")
-
-    payload = {
-        "model": config.SAMBANOVA_MODEL,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0,
-    }
-    if max_tokens:
-        payload["max_tokens"] = max_tokens
-    if stop:
-        payload["stop"] = list(stop)
-
-    try:
-        response = requests.post(
-            config.SAMBANOVA_URL,
-            headers={"Authorization": f"Bearer {config.SAMBANOVA_API_KEY}"},
-            json=payload,
-            timeout=60,
-        )
-        response.raise_for_status()
-    except requests.exceptions.ConnectionError as e:
-        raise LLMConnectionError("Can't reach SambaNova's API. Check your internet connection.") from e
-    except requests.exceptions.Timeout as e:
-        raise LLMConnectionError("SambaNova API timed out after 60s.") from e
-    except requests.exceptions.HTTPError as e:
-        if response.status_code in (401, 403):
-            raise LLMConnectionError("SambaNova API key is missing or invalid (check SAMBANOVA_API_KEY in .env).") from e
-        if response.status_code == 429:
-            raise LLMRateLimitError(f"SambaNova rate limit hit. Wait a moment and try again.{_error_detail(response)}") from e
-        raise LLMConnectionError(f"SambaNova API error (model '{config.SAMBANOVA_MODEL}'): {e}") from e
-
-    data = response.json()
-    return _complete_content(data, "SambaNova", max_tokens), _openai_usage(data)
+    return _call_openai_compatible(
+        "SambaNova", config.SAMBANOVA_URL,
+        config.SAMBANOVA_API_KEY, config.SAMBANOVA_MODEL, system_prompt, user_prompt, stop, max_tokens,
+    )
 
 
 # Index into config.GROQ_API_KEYS of the key that last answered, so the next
@@ -477,8 +529,9 @@ def _call_groq(
     tokens a day, and its 429 names the organization the limit applies to: at
     least the daily cap is shared by every key of one Groq account. Extra keys
     therefore add capacity only when they come from different accounts. One
-    Text-to-SQL call is about 3.7K prompt tokens (3,732 to 3,747 measured), so
-    one organization serves about 50 questions a day. On a 429 or a rejected
+    Text-to-SQL call is about 3.9K prompt tokens (see README), so
+    one organization serves about 40 questions a day (each also makes a
+    consultant call). On a 429 or a rejected
     key the next key is tried; any other error is raised at once, since
     another key would not fix a bad model name or an outage.
     """
@@ -488,25 +541,26 @@ def _call_groq(
         raise LLMConnectionError("No Groq API key configured (set GROQ_API_KEY in .env).")
 
     last_error: LLMConnectionError | None = None
+    limits: list[LLMRateLimitError] = []
     for offset in range(len(keys)):
         index = (_groq_key_index + offset) % len(keys)
         try:
             result = _call_groq_with_key(keys[index], system_prompt, user_prompt, stop, max_tokens)
         except (LLMRateLimitError, _LLMInvalidKeyError) as e:
             last_error = e
+            if isinstance(e, LLMRateLimitError):
+                limits.append(e)
             continue
         _groq_key_index = index
         return result
 
-    if isinstance(last_error, LLMRateLimitError):
+    if limits:  # even if another key was rejected: waiting can free this one
+        soonest = min(limits, key=lambda e: e.retry_after)
         raise LLMRateLimitError(
-            f"All {len(keys)} Groq keys are rate-limited. Wait a minute and try again. Last key: {last_error}"
+            f"No Groq key could answer and at least one of {len(keys)} is rate-limited. {soonest}",
+            soonest.retry_after,
         )
-    raise LLMConnectionError(f"No working Groq key among {len(keys)}: {last_error}")
-
-
-class _LLMInvalidKeyError(LLMConnectionError):
-    """A provider rejected one specific API key (HTTP 401): try the next one."""
+    raise LLMConnectionError(f"No working key among the {len(keys)} in GROQ_API_KEY*: {last_error}")
 
 
 def _call_groq_with_key(
@@ -520,49 +574,14 @@ def _call_groq_with_key(
     `stop` is not sent (extract_sql() already cuts at the first ";") and
     reasoning_effort is set to "low" to keep the reasoning short.
     """
-    payload = {
-        "model": config.GROQ_MODEL,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0,
-    }
-    is_reasoning_model = config.GROQ_MODEL.startswith("openai/gpt-oss")
-    if is_reasoning_model:
-        payload["reasoning_effort"] = "low"
-    if max_tokens:
-        payload["max_tokens"] = max_tokens
-    if stop and not is_reasoning_model:
-        payload["stop"] = list(stop)
-
-    try:
-        response = requests.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}"},
-            json=payload,
-            timeout=60,
-        )
-        response.raise_for_status()
-    except requests.exceptions.ConnectionError as e:
-        raise LLMConnectionError("Can't reach Groq's API. Check your internet connection.") from e
-    except requests.exceptions.Timeout as e:
-        raise LLMConnectionError("Groq API timed out after 60s.") from e
-    except requests.exceptions.HTTPError as e:
-        if response.status_code == 401:
-            raise _LLMInvalidKeyError("A Groq API key is invalid (check GROQ_API_KEY* in .env).") from e
-        if response.status_code == 404:
-            raise LLMConnectionError(
-                f"Groq model '{config.GROQ_MODEL}' not found (check GROQ_MODEL in .env)."
-            ) from e
-        if response.status_code == 429:
-            raise LLMRateLimitError(
-                f"Groq free-tier rate limit hit. Wait a moment and try again.{_error_detail(response)}"
-            ) from e
-        raise LLMConnectionError(f"Groq API error: {e}") from e
-
-    data = response.json()
-    return _complete_content(data, "Groq", max_tokens), _openai_usage(data)
+    extra = {}
+    if config.GROQ_MODEL.startswith("openai/gpt-oss"):
+        extra["reasoning_effort"] = "low"
+        stop = None
+    return _call_openai_compatible(
+        "Groq", "https://api.groq.com/openai/v1/chat/completions",
+        api_key, config.GROQ_MODEL, system_prompt, user_prompt, stop, max_tokens, **extra,
+    )
 
 
 def _complete_content(data: dict, provider_name: str, max_tokens: int | None) -> str:
@@ -592,64 +611,23 @@ def _call_openrouter(
     Only the `content` field is used: the `reasoning` field holds the model's
     chain of thought, which is not an answer even when content is empty.
     """
-    payload = {
-        "model": config.OPENROUTER_MODEL,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        "temperature": 0,
+    content, usage = _call_openai_compatible(
+        "OpenRouter", "https://openrouter.ai/api/v1/chat/completions",
+        config.OPENROUTER_API_KEY, config.OPENROUTER_MODEL, system_prompt, user_prompt, stop, max_tokens,
         # The openrouter/free auto-router can land on a reasoning model that
         # burns its whole token budget "thinking out loud" in the content
         # field before ever answering -- for a deterministic SQL/short-answer
         # task we never want that. This tells OpenRouter to suppress
         # reasoning tokens from the response for any model that supports it.
-        "reasoning": {"exclude": True},
-    }
-    if max_tokens:
-        payload["max_tokens"] = max_tokens
-    if stop:
-        payload["stop"] = list(stop)
-
-    try:
-        response = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {config.OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=60,
-        )
-        response.raise_for_status()
-    except requests.exceptions.ConnectionError as e:
-        raise LLMConnectionError("Can't reach OpenRouter's API. Check your internet connection.") from e
-    except requests.exceptions.Timeout as e:
-        raise LLMConnectionError("OpenRouter API timed out after 60s.") from e
-    except requests.exceptions.HTTPError as e:
-        if response.status_code in (401, 403):
-            raise LLMConnectionError(
-                "OpenRouter API key is missing or invalid (check OPENROUTER_API_KEY in .env)."
-            ) from e
-        if response.status_code == 429:
-            raise LLMRateLimitError(
-                "OpenRouter free-tier rate limit hit. Wait a moment, or switch to another "
-                ":free model in OPENROUTER_MODEL."
-            ) from e
-        raise LLMConnectionError(f"OpenRouter API error: {e}") from e
-
-    data = response.json()
-    if "error" in data:
-        raise LLMConnectionError(f"OpenRouter API error: {data['error'].get('message', data['error'])}")
-
-    content = _complete_content(data, "OpenRouter", max_tokens)
+        reasoning={"exclude": True},
+    )
     if not content:
         raise LLMConnectionError(
             "OpenRouter returned an empty response (the free model may be overloaded). "
             "Try again, or set OPENROUTER_MODEL to a specific model in openrouter.ai/models "
             "instead of the openrouter/free auto-router."
         )
-    return content, _openai_usage(data)
+    return content, usage
 
 
 def _call_anthropic(
@@ -685,7 +663,7 @@ def _call_anthropic(
         if response.status_code == 401:
             raise LLMConnectionError("Anthropic API key is missing or invalid (check ANTHROPIC_API_KEY in .env).") from e
         if response.status_code == 429:
-            raise LLMRateLimitError("Anthropic API rate limit hit. Wait a moment and try again.") from e
+            raise _rate_limit_error("Anthropic", response) from e
         raise LLMConnectionError(f"Anthropic API error: {e}") from e
 
     data = response.json()
