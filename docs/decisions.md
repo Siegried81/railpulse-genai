@@ -1,6 +1,7 @@
 # Decisions
 
 The rules the code follows today, why, and when to revisit them. New entries go at the end.
+How each part works is in [`deep-dive.md`](deep-dive.md).
 
 ---
 
@@ -35,15 +36,10 @@ The consultant gets floats rounded to 2 decimals, or 3 significant digits below 
 
 ## 2026-09-30: figures in answers must come from the data
 
-`ungrounded_figures()` checks every number in an LLM answer against the question and the result rows,
-including derived figures in words ("one in four"). Two exceptions: clock times ("16:00") are skipped,
-and 0, 1, 2, 5, 15 and 100 are always allowed (the severity band limits, plain counting, "100%").
-The check is a heuristic, not a proof. It reads digits and a list of derived phrasings, so a bare
-number word ("seven minutes late") goes through unchecked, and an empty `ungrounded` list means
-nothing was caught, not that the answer is verified.
-A failing answer is regenerated. If it still fails, the Streamlit page shows it with a warning, while
-`/ask` returns the answer unchanged and the figures in a separate `ungrounded` list: an API client has
-to show that list itself.
+Every number in an LLM answer must come from the question or the result rows, because the model computes its own
+despite the prompt. A failing answer is regenerated, then shown with a warning rather than hidden. `/ask` returns
+the figures in `ungrounded`, and the client has to show them. Exceptions and known gaps:
+[deep dive](deep-dive.md#figure-check).
 
 ## 2026-09-30: record which model answered
 
@@ -59,7 +55,8 @@ after 5 s and return at most 500 rows. Size limits: see 2026-12-24.
 
 ## 2026-10-14: `Hour` is the timetable hour
 
-In the export, `scheduled_time` moves with the delay. `scripts/build_database.py` subtracts `delay_seconds` from it once, at load, and stores the result as `scheduled_time`. `Hour` comes from that timetable time, so a late train stays in its own hour. The stored `scheduled_time` is already the timetable time: don't subtract the delay again.
+In the export, `scheduled_time` moves with the delay, so the build subtracts it once and a late train stays in its
+own hour. The stored `scheduled_time` is already the timetable time: don't subtract the delay again.
 
 ## 2026-11-02: free Groq first
 
@@ -91,10 +88,8 @@ instead of disappearing.
 
 ## 2026-11-19: eval harness
 
-`scripts/eval_text_to_sql.py` runs 41 cases from `evals/text_to_sql_golden.json`; expected rows are
-computed from the database. Live score on Groq `openai/gpt-oss-120b`: 40/41 (2026-12-24).
-The miss: the 100-stop minimum for rankings was applied to a plain list per hour, which dropped 23:00
-(56 stops).
+The SQL step is scored on 41 golden questions by comparing results, not SQL text, since two different queries can
+both be right. Method and score: [deep dive](deep-dive.md#evaluation).
 
 ## 2026-11-23: "the most delays" means the highest average
 
@@ -122,10 +117,8 @@ API behind one key.
 
 ## 2026-12-23: clock times are read with `substr`
 
-`scheduled_time` is `DD/MM/YYYY HH:MM` text, on which SQLite's date functions return NULL and sorting
-goes by day before month. The prompt gives `substr(scheduled_time, 12, 5)` for a clock time and sorts on
-`"Scheduled Date"` first. Before this, "after 17:30" could match nothing and "the last train" could
-return a July one.
+`scheduled_time` is day-first text, which SQLite can't filter or sort as a date. The prompt reads a clock time with
+`substr(scheduled_time, 12, 5)` and sorts on `"Scheduled Date"` first.
 
 **Revisit if** the build stores the column in ISO format.
 

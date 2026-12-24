@@ -14,8 +14,8 @@ get an answer backed by SQL plus a short recommendation.
 
 - **Two LLM calls per question.** The first writes one SQLite `SELECT`. The second turns the rows into a short recommendation.
 - **Measured accuracy.** `scripts/eval_text_to_sql.py` runs the model's query and a reference query on 41 questions and compares the results. Live on Groq `gpt-oss-120b` on 2026-12-24: 40/41, and 33/34 on those not copied from the prompt's examples ([report](reports/eval_text_to_sql.md)).
-- **SQL guardrails.** One `SELECT` only, on the five known tables, with every quoted column checked against the tables the query reads. The connection is read-only, with a 5 s budget and a 500-row cap.
-- **Figure check.** Every number in an answer must come from the question or the rows the model saw, except clock times and 0, 1, 2, 5, 15 and 100. An answer that fails is regenerated. If it still fails, the page names the unchecked figures and `/ask` lists them in `ungrounded`.
+- **SQL guardrails.** One `SELECT` only, on the five known tables, with every quoted column checked against the tables the query reads. The connection is read-only, with a 5 s budget and a 500-row cap ([details](docs/deep-dive.md#sql-guardrails)).
+- **Figure check.** Every number in an answer must come from the question or the rows the model saw, apart from clock times and a few fixed constants. An answer that fails is regenerated, and if it still fails the page names the unchecked figures ([details](docs/deep-dive.md#figure-check)).
 - **Minutes, not seconds.** Answers, tables and CSV files show minutes. Python converts whatever the SQL leaves in seconds.
 - **Several providers.** `LLM_PROVIDER` picks one. `auto` moves on to the next when one fails, and every answer names the model that wrote it.
 - **Audit log.** `query_audit.log` records each query and each LLM call (model, prompt hash, latency, tokens, outcome), never the prompt text.
@@ -63,8 +63,7 @@ The repo ships `data/railpulse_ai.db` (42 MB). To rebuild it from your own expor
 python scripts/build_database.py
 ```
 
-The new database replaces the old one only if every check passes (one row per stop, no missing key or
-delay, severity labels that match their delay, ISO dates, expected columns). A missing CSV fails the build.
+The new database replaces the old one only if every [check](docs/deep-dive.md#build-checks) passes. A missing CSV fails the build.
 
 ### 3. Configure your LLM provider
 
@@ -81,9 +80,7 @@ Copy `.env.example` to `.env` and fill in at least one key, or run Ollama locall
 
 `anthropic` also works; I used it for prototyping only.
 
-Groq's free tier allows 8K tokens a minute, 200,000 tokens a day and 100 requests a day on
-`gpt-oss-120b` (checked 2026-12-23). The SQL prompt is about 3.9K tokens (3,966 measured on one question,
-2026-12-24). With the second call that makes about 40 questions a day.
+Groq's free tier covers about 40 questions a day ([quotas and fallback](docs/deep-dive.md#llm-providers)).
 
 ### 4. Run the app
 
@@ -111,7 +108,7 @@ Before you expose it, set `RAILPULSE_API_KEY` (sent as `X-API-Key`) and
 ## Deployment
 
 The chat and the API run off `main` on free tiers (links above). Start commands, variables and what the
-key protects are in [`docs/deep-dive.md`](docs/deep-dive.md). Keys live in each platform's dashboard.
+key protects are in the [deep dive](docs/deep-dive.md#deployment). Keys live in each platform's dashboard.
 
 GitHub Actions runs ruff and the tests on every push. The Docker image is built and pushed only when they pass.
 
@@ -150,6 +147,7 @@ GitHub Actions runs ruff and the tests on every push. The Docker image is built 
 │   └── config.toml         # theme colors
 ├── data/
 │   └── railpulse_ai.db
+├── docs/                   # deep-dive.md (how it works), decisions.md (rules and why)
 └── reports/                # weekly brief and eval report
 ```
 
@@ -166,65 +164,35 @@ python scripts/eval_text_to_sql.py          # offline: every reference query sti
 The tests mock every LLM call and block outside connections. `test_pipeline.py`, `scripts/red_team.py`
 and `scripts/eval_text_to_sql.py --live` call the real LLM and spend quota.
 
-The Spark tests skip unless you install `requirements-spark.txt` and have Java 17 or newer. On 2026-11-23
-the Spark mirror reduced the full export from 980,868 snapshots to the same 99,014 stops as pandas, in
-31 s. On Windows it can't write its output without Hadoop's `winutils.exe`: run it from WSL or Linux.
+The Spark tests need `requirements-spark.txt` and Java 17 or newer ([details](docs/deep-dive.md#spark-mirror)).
 
-## Data Schema
+## How it works
 
-Five tables, loaded from the Power BI export.
-
-**`liveboard_records`** (99,014 rows): one row per train stop. Station and vehicle details are already in
-it, so most questions need no JOIN.
-`record_id`, `station_id`, `vehicle_id`, `platform`, `scheduled_time`, `delay_seconds`,
-`canceled`, `pulled_at`, `stations.station_id`, `Stations Name`, `stations.standard_name`,
-`stations.latitude`, `stations.longitude`, `stations.wheelchair_boarding`, `stations.location_type`,
-`vehicles.vehicle_id`, `vehicles.vehicle_type`, `vehicles.direction`, `Hour`, `day_of_week`,
-`day_number`, `Delay Severity`, `Scheduled Date`
-
-`scheduled_time` and `pulled_at` are `DD/MM/YYYY HH:MM` text; `Scheduled Date` is ISO.
-
-**`stations`**: station reference data
-`station_id`, `name`, `stations names`, `latitude`, `longitude`, `wheelchair_boarding`, `location_type`
-
-**`routes`**: GTFS static route reference
-`route_id`, `route_short_name`, `route_long_name`, `route_desc`, `route_color`,
-`route_text_color`, `route_type`, `route_url`, `agency_id`, `train_category`
-
-**`trips`**: GTFS static trip reference
-`trip_id`, `route_id`
-
-**`vehicles`**: vehicle reference
-`vehicle_id`, `vehicle_type`, `direction`
+The [technical deep dive](docs/deep-dive.md) follows a question from the raw export to the answer: data,
+[schema](docs/deep-dive.md#schema), guardrails, figure check, providers, evaluation and deployment.
+[`docs/decisions.md`](docs/decisions.md) lists the rules the code follows and why.
 
 ## Key Challenges
 
-- **Duplicate polling.** The feed captures a stop again on every poll until the train leaves: 980,868 raw
-  rows for 99,014 stops, which skewed every average. `scripts/build_database.py` keeps the latest snapshot
-  per train, station and date. A first version left the station out of the key and lost about 87% of the stops.
-- **A JOIN that dropped 13.6% of the data.** 13,453 stops have a `vehicle_id` with no matching `trip_id`,
-  so a plain JOIN removed them from every train-category figure. It is now a `LEFT JOIN` that shows them as
-  'Unknown', and a test keeps it that way.
-- **Quota errors that looked like wrong answers.** The first live eval read "2/40" because Groq had refused
-  the calls: its daily cap is per account, not per key. A question the model never answered now counts as
-  "not measured".
-- **"The most delays".** The prompt first used a count of delayed stops, which follows traffic: S trains
-  came first with 21,763 delayed stops out of 34,499. It now means the highest average delay, with at least
-  100 stops. That fix took the eval from 39/40 to 40/40.
+- **Duplicate polling.** The feed gave 980,868 raw rows for 99,014 stops, which skewed every average. The build
+  keeps the latest snapshot per train, station and date.
+- **A JOIN that dropped 13.6% of the data.** 13,453 stops have no matching trip and vanished from every
+  train-category figure. They now show as 'Unknown', and a test keeps it that way.
+- **Quota errors that looked like wrong answers.** The first live eval read "2/40" because Groq had refused the
+  calls. A question the model never answered now counts as "not measured".
+- **"The most delays".** Counting delayed stops only measured traffic. It now means the highest average delay,
+  with at least 100 stops.
 
 ## Known Limitations
 
 - **Fixed snapshot.** "Today" and "this week" are anchored on the last date in the data, 2026-08-07.
 - **Empty in the feed:** platform, direction, wheelchair access and cancellations (0 on every row). The
   assistant declines or says so, and answers platform questions at station level.
-- **Small eval.** I wrote both the 41 questions and the prompt. A full live run costs about 166K Groq
-  tokens, most of a day's cap.
-- **Quiet groups can go missing.** The 100-stop minimum is meant for rankings, but the model sometimes
-  applies it to a plain list. This is the one failure of the last eval: the average delay per hour left out
-  23:00, which has 56 stops.
+- **Small eval.** I wrote both the 41 questions and the prompt.
+- **Quiet groups can go missing.** The model sometimes applies the 100-stop minimum, meant for rankings, to a
+  plain list. It is the one failure of the [last eval](docs/deep-dive.md#evaluation).
 - **No CTE.** A `WITH ... SELECT` query is refused and the model is asked again.
-- **Figure check gaps.** A whole number passes within 0.5 of a real value ("5" for 4.6), a date is checked
-  as three separate numbers, and a number written as a word ("seven minutes") is not checked.
+- **The figure check is a heuristic.** Some wrong numbers get through ([known gaps](docs/deep-dive.md#figure-check)).
 - **English refusals.** A question the data can't answer gets a reply that starts in English, even when it
   was asked in French.
 - **Wording varies** with the provider that answers in `auto` mode.

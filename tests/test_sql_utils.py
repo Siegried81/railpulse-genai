@@ -146,7 +146,7 @@ def test_count_of_a_subset_in_words_is_flagged():
 
 
 def test_bare_number_word_is_a_known_gap():
-    # Documented limit (docs/decisions.md): only digits and the derived
+    # Documented limit (docs/deep-dive.md): only digits and the derived
     # phrasings are read, so "seven" passes where "7" is flagged. If this
     # starts failing, the check got stronger: update the docs that call it
     # a heuristic with this gap.
