@@ -109,6 +109,17 @@ def test_most_delays_means_the_highest_average_everywhere():
         assert re.search(rf"HAVING COUNT\(\*\) >= ({MIN_STATION_SAMPLE}\b)", sql), question
 
 
+def test_plain_lists_keep_their_quiet_groups():
+    """A list of every group is not a ranking: the sample guard dropped 23:00 (56 stops) from it."""
+    assert "do NOT add the HAVING guard" in TEXT_TO_SQL_SYSTEM_PROMPT
+    shots = re.findall(r"^Q: (.*)\nSQL: (.*)$", TEXT_TO_SQL_SYSTEM_PROMPT, flags=re.MULTILINE)
+    golden = [(c["question"], c["reference_sql"]) for c in load_golden() if "reference_sql" in c]
+    lists = [(q, sql) for q, sql in shots + golden if re.search(r"\b(for each|per day)\b", q, re.IGNORECASE)]
+    assert len(lists) >= 3
+    for question, sql in lists:
+        assert "HAVING" not in sql, question
+
+
 # --- scoring one case on a tiny database ------------------------------------------
 
 
