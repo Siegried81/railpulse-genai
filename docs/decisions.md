@@ -136,6 +136,7 @@ in English.
 
 The chat and the API show a fixed message. The provider's text goes to `query_audit.log`
 and stderr (`LLM_ERROR_DETAIL`), because it can name the account: Groq's rate-limit message names the
-organization. stderr is there for hosts where the file can't be read.
+organization. stderr is there for hosts where the file can't be read. A 401 is not logged: its text
+can quote part of the key.
 
 **Revisit if** the operator can't read stderr where the app runs.

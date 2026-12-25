@@ -54,7 +54,8 @@ The API maps the outcomes to HTTP codes:
 `query_audit.log` gets one line per query, with its SQL and how it ended (`EXECUTED`, `BLOCKED`, `TIMEOUT`,
 `TOO_BIG`, `DB_ERROR`), and one per LLM call: provider, model, prompt hash, latency, tokens, outcome. The hash
 shows whether two answers came from the same prompt without storing its text. A provider's own error message goes
-to this log and to stderr (`LLM_ERROR_DETAIL`), never to the user, since it can name the account.
+to this log and to stderr (`LLM_ERROR_DETAIL`), never to the user, since it can name the account. A 401 is left out: its text can quote
+part of the key.
 
 ## The data
 

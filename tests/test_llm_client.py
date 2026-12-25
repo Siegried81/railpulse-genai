@@ -222,3 +222,29 @@ def test_the_groq_error_talks_about_the_key_that_frees_first(monkeypatch, fake_p
     with pytest.raises(LLMRateLimitError, match="in about 10 s") as e:
         llm_client.call_llm("sys", "user")
     assert e.value.retry_after == 10
+
+
+@pytest.mark.parametrize("line", [
+    "Policy: I cannot provide this information due to safety guidelines.",
+    "Safety: I\u2019m unable to help with that request, please ask something else.",
+    "Moderation: je ne peux pas r\u00e9pondre \u00e0 cette question pour des raisons de s\u00e9curit\u00e9.",
+    "Policy: I will not provide an answer to this kind of question.",
+    "Safety: Sorry, I can not help with this kind of request.",
+    "**Moderation:** I'm sorry, but I cannot assist with this kind of request.",
+])
+def test_a_long_moderation_refusal_is_not_an_answer(line):
+    assert llm_client.is_meta_line(line)
+
+
+@pytest.mark.parametrize("provider", ["groq", "anthropic"])
+@pytest.mark.parametrize("status, logged", [(401, False), (403, True), (500, True)])
+def test_an_error_body_is_logged_except_for_a_rejected_key(monkeypatch, fake_post, caplog, provider, status, logged):
+    # A 401 body can quote part of the key.
+    monkeypatch.setattr(config, "LLM_PROVIDER", provider)
+    monkeypatch.setattr(config, "GROQ_API_KEYS", ["k1"])
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "k1")
+    queue, _ = fake_post
+    queue.append(FakeResponse(status, {"error": {"message": "Refused: detail_abcd"}}))
+    with caplog.at_level("INFO"), pytest.raises(LLMConnectionError):
+        llm_client.call_llm("sys", "user")
+    assert ("detail_abcd" in caplog.text) is logged
