@@ -121,6 +121,8 @@ Rules:
   of delayed rows: that count mostly measures how much traffic the group has, so the busiest group
   would always win. Count rows only when the question asks for a number ("how many") or for traffic
   ("busiest", "most stop events", "volume").
+- CRITICAL: a question that lists EVERY group ("for each hour", "per date", "by station") without ranking
+  them is not a ranking: do NOT add the HAVING guard, or the quiet groups silently disappear from the list.
 - CRITICAL: SQLite does NOT support "INTERVAL N DAY" syntax (that is MySQL/Postgres syntax and will
   cause a syntax error here). For relative date math, ONLY use DATE(column_or_subquery, '-N days'),
   exactly like DATE(MAX("Scheduled Date"), '-6 days') in the few-shot below. Never write INTERVAL.
