@@ -177,6 +177,9 @@ def test_a_leaked_meta_line_is_an_error_not_an_answer(fake_post, tiny_db, retrie
 
 @pytest.mark.parametrize("text", [
     "Aucun retard.",
+    "Safety: no incident explains it, and trains cannot be compared across lines here.",
+    "Safety: I cannot tell why from this data, but Gouvy saw delays up to 10 minutes.",
+    "Policy - I can't recommend a timetable change on this little data; Gouvy is late most evenings.",
     "Safety-related incidents aside, Gouvy saw delays up to 10 minutes.",
     "Policy: keep a buffer at Gouvy, where delays reached 10 minutes.",
 ])

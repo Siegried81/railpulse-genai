@@ -138,17 +138,31 @@ def _strip_reasoning_leak(text: str) -> str:
     return text.strip()
 
 
+# "Policy: I cannot provide this...". A real answer can open with a caveat
+# ("Safety: I cannot tell why, but Gouvy averaged 6 minutes"), so the verb must
+# be about answering at all, and a text with a figure in it is never a refusal.
+_LONG_REFUSAL = re.compile(
+    r"(?is)[\s*]*(safety|moderation|policy)[\s*]*[:\-][\s*]*"
+    r"((i['\u2019]m\s+)?sorry\s*[,.]?\s*(but\s+)?|d\u00e9sol\u00e9e?\s*[,.]?\s*(mais\s+)?)?"
+    r"(i\s+(can\s*not|can['\u2019]?t|will\s+not|won['\u2019]?t)|i(['\u2019]m|\s+am)\s+(unable|not\s+able)\s+to"
+    r"|je\s+ne\s+peux\s+pas)\s+"
+    r"(provide|help|assist|answer|comply|share|discuss|respond|r\u00e9pondre|aider|vous\s+aider|fournir)\b\D*"
+)
+
+
 def is_meta_line(text: str) -> bool:
     """True for text that is never an answer: empty, or a moderation line.
 
     Stricter than looks_like_leaked_meta(), which only asks for a retry:
     "Aucun retard." and "Safety-related incidents aside, Gouvy..." look like a
     leak but can be the right answer. So apart from "User safety:", an opener
-    counts only when at most 30 characters follow it.
+    counts only when at most 30 characters follow it, or when the model then
+    refuses in the first person (_LONG_REFUSAL).
     """
     return not text.strip() or bool(
         re.match(r"(?i)\s*user\s+safety\s*:", text)
         or re.fullmatch(r"(?is)(user\s+safety|safety|moderation|policy)\b.{0,30}", text.strip())
+        or _LONG_REFUSAL.fullmatch(text)
     )
 
 
@@ -485,8 +499,10 @@ def _call_openai_compatible(
         raise LLMConnectionError(f"{name} API timed out after 60s.") from e
     except requests.exceptions.HTTPError as e:
         status = response.status_code
-        if status == 403:  # also a blocked network or model, so log the provider's reason
+        # _rate_limit_error() logs a 429 itself, and a 401 body can quote part of the key.
+        if status not in (401, 429):
             _log_error_detail(name, response)
+        if status == 403:  # also a blocked network or model
             raise _LLMInvalidKeyError(
                 f"{name} refused the request (HTTP 403)."
                 f" Check {env}_API_KEY in .env and the account's access to '{model}'."
@@ -685,6 +701,8 @@ def _call_anthropic(
     except requests.exceptions.Timeout as e:
         raise LLMConnectionError("Anthropic API timed out after 60s.") from e
     except requests.exceptions.HTTPError as e:
+        if response.status_code not in (401, 429):  # as in _call_openai_compatible()
+            _log_error_detail("Anthropic", response)
         if response.status_code == 401:
             raise LLMConnectionError("Anthropic API key is missing or invalid (check ANTHROPIC_API_KEY in .env).") from e
         if response.status_code == 429:

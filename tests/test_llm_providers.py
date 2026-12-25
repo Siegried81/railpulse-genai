@@ -370,7 +370,7 @@ def test_a_cache_hit_makes_no_provider_call(routed_post, caplog):
     assert sum(r.getMessage().startswith("LLM_CALL") for r in caplog.records) == 1
 
 
-@pytest.mark.parametrize("status", [200, 403, 429])
+@pytest.mark.parametrize("status", [200, 402, 403, 404, 429, 500])
 def test_the_providers_reason_goes_to_the_log_not_to_the_error(routed_post, caplog, monkeypatch, status):
     # The reason can name the account (Groq's 429 names the organization), and
     # the error text is shown in the public chat and returned by the API.
