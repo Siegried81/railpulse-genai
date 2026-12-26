@@ -157,7 +157,7 @@ GitHub Actions runs ruff and the tests on every push. The Docker image is built 
 pip install -r requirements-dev.txt pre-commit
 pre-commit install                          # gitleaks scan before each commit
 python -m ruff check .
-python -m pytest                            # 317 tests, offline
+python -m pytest                            # 321 tests, offline
 python scripts/eval_text_to_sql.py          # offline: every reference query still runs
 ```
 
@@ -165,7 +165,7 @@ The tests mock every LLM call and block outside connections. `test_pipeline.py`,
 and `scripts/eval_text_to_sql.py --live` call the real LLM and spend quota. If the quota runs out during the
 eval, `--live --retry-errors` asks again only the questions that got no answer.
 
-Of the 317, 7 are Spark tests: they need `requirements-spark.txt` and Java 17 or newer ([details](docs/deep-dive.md#spark-mirror)).
+Of the 321, 7 are Spark tests: they need `requirements-spark.txt` and Java 17 or newer ([details](docs/deep-dive.md#spark-mirror)).
 
 ## How it works
 

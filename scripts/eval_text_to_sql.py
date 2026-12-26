@@ -267,6 +267,22 @@ def _inputs_sha(cases: list[dict]) -> str:
     return hashlib.sha256(inputs.encode("utf-8")).hexdigest()[:12]
 
 
+def _save_run(json_text: str, report: str) -> None:
+    """Replace the saved run and its report without ever leaving a half-written file.
+
+    --retry-errors reads the JSON back, so losing it loses answers that cost
+    quota. Both files are written in full beside their target first, and the
+    JSON goes live before the report: the report never shows a score that the
+    saved run does not hold.
+    """
+    json_path = REPORT_PATH.with_suffix(".json")
+    drafts = [(path.with_name(path.name + ".tmp"), path) for path in (json_path, REPORT_PATH)]
+    for (draft, _), text in zip(drafts, (json_text, report)):
+        draft.write_text(text, encoding="utf-8")
+    for draft, path in drafts:
+        draft.replace(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--live", action="store_true", help="call the LLM (spends API quota)")
@@ -286,7 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     json_path = REPORT_PATH.with_suffix(".json")
     answered, run_on = {}, []
     if args.retry_errors:
-        saved = json.loads(json_path.read_text(encoding="utf-8")) if json_path.exists() else {}
+        saved_text = json_path.read_text(encoding="utf-8") if json_path.exists() else "{}"
+        saved = json.loads(saved_text)
         if "inputs_sha" not in saved:
             parser.error(f"no saved run to retry in {json_path}")
         if saved["inputs_sha"] != _inputs_sha(cases):
@@ -321,14 +338,18 @@ def main(argv: list[str] | None = None) -> int:
           f" | in few-shot: {_pct(summary['in_few_shot'])}")
 
     if args.live:
+        if args.retry_errors and json_path.read_text(encoding="utf-8") != saved_text:
+            parser.error("another run saved its results in the meantime: nothing written, start --retry-errors again")
         models = sorted({r["by"] for r in results if r.get("by")})
         run_on = [*run_on, dt.datetime.now().strftime("%Y-%m-%d %H:%M")]
         when = run_on[0]
         if len(run_on) > 1:
             when += f" (questions left unanswered asked again on {', '.join(run_on[1:])})"
-        REPORT_PATH.write_text(render_report(results, summary, config.LLM_PROVIDER, models, when), encoding="utf-8")
         saved = {"run_on": run_on, "inputs_sha": _inputs_sha(cases), "summary": summary, "results": results}
-        json_path.write_text(json.dumps(saved, indent=2, ensure_ascii=False), encoding="utf-8")
+        _save_run(
+            json.dumps(saved, indent=2, ensure_ascii=False),
+            render_report(results, summary, config.LLM_PROVIDER, models, when),
+        )
         print(f"Report written to {REPORT_PATH}")
         # Exit 2 flags an incomplete run so a script cannot read it as a score.
         return 2 if summary["all"]["errors"] else 0

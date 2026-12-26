@@ -5,8 +5,10 @@ above all: an accuracy figure is only worth something if a wrong result fails.
 Every query runs on a tiny tmp_path database; no LLM is called.
 """
 
+import json
 import re
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -314,6 +316,64 @@ def test_retry_errors_scores_kept_sql_on_the_current_data(tiny_db, monkeypatch, 
     monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", _says("NO_QUERY: no weather"))
     assert main(["--live", "--retry-errors"]) == 0
     assert "| avg_namur | no | fail |" in (tmp_path / "eval.md").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def cut_short(tiny_db, monkeypatch, tmp_path):
+    """A saved run where CASE got no answer because the quota ran out; returns its JSON path."""
+    import eval_text_to_sql
+
+    def generate(question):
+        if question == CASE["question"]:
+            raise llm_client.LLMRateLimitError("requests per day (RPD)")
+        return "NO_QUERY: no weather", "groq · test-model"
+
+    monkeypatch.setattr(eval_text_to_sql, "load_golden", lambda: [CASE, NO_QUERY_CASE])
+    monkeypatch.setattr(eval_text_to_sql, "REPORT_PATH", tmp_path / "eval.md")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", generate)
+    assert main(["--live"]) == 2
+    return tmp_path / "eval.json"
+
+
+def test_a_retry_cut_short_again_keeps_the_history(cut_short):
+    first = json.loads(cut_short.read_text(encoding="utf-8"))
+    assert main(["--live", "--retry-errors"]) == 2
+    second = json.loads(cut_short.read_text(encoding="utf-8"))
+    assert second["run_on"][:-1] == first["run_on"] and len(second["run_on"]) == 2
+    assert second["inputs_sha"] == first["inputs_sha"]
+    assert {r["id"]: r["status"] for r in second["results"]} == {"avg_namur": "error", "weather": "pass"}
+
+
+@pytest.mark.parametrize("failing", ["eval.json", "eval.md"])
+def test_a_failed_write_keeps_the_saved_run_and_its_report(cut_short, monkeypatch, failing):
+    before = {p: p.read_text(encoding="utf-8") for p in (cut_short, cut_short.with_suffix(".md"))}
+    real_write = Path.write_text
+
+    def disk_full(self, text, **kwargs):
+        if self.name.startswith(failing):
+            real_write(self, text[:10], **kwargs)
+            raise OSError("disk full")
+        return real_write(self, text, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        main(["--live", "--retry-errors"])
+    assert {p: p.read_text(encoding="utf-8") for p in before} == before
+
+
+def test_a_retry_never_overwrites_a_run_saved_in_the_meantime(cut_short, monkeypatch, capsys):
+    import eval_text_to_sql
+
+    def another_run_finishes_first(question):
+        cut_short.write_text('{"run_on": ["the other run"]}', encoding="utf-8")
+        raise llm_client.LLMRateLimitError("requests per day (RPD)")
+
+    monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", another_run_finishes_first)
+    with pytest.raises(SystemExit):
+        main(["--live", "--retry-errors"])
+    assert "another run saved its results" in capsys.readouterr().err
+    assert "the other run" in cut_short.read_text(encoding="utf-8")
 
 
 def test_retry_errors_needs_a_saved_run(monkeypatch, tmp_path, capsys):
