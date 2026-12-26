@@ -13,7 +13,7 @@ get an answer backed by SQL plus a short recommendation.
 ## Features
 
 - **Two LLM calls per question.** The first writes one SQLite `SELECT`. The second turns the rows into a short recommendation.
-- **Measured accuracy.** `scripts/eval_text_to_sql.py` runs the model's query and a reference query on 41 questions and compares the results. Live on Groq `gpt-oss-120b` on 2026-12-24: 40/41, and 33/34 on those not copied from the prompt's examples ([report](reports/eval_text_to_sql.md)).
+- **Measured accuracy.** `scripts/eval_text_to_sql.py` runs the model's query and a reference query on 41 questions and compares the results. Live on Groq `gpt-oss-120b` on 2026-12-26: 41/41, and 34/34 on those not copied from the prompt's examples ([report](reports/eval_text_to_sql.md)).
 - **SQL guardrails.** One `SELECT` only, on the five known tables, with every quoted column checked against the tables the query reads. The connection is read-only, with a 5 s budget and a 500-row cap ([details](docs/deep-dive.md#sql-guardrails)).
 - **Figure check.** Every number in an answer must come from the question or the rows the model saw, apart from clock times and a few fixed constants. An answer that fails is regenerated, and if it still fails the page names the unchecked figures ([details](docs/deep-dive.md#figure-check)).
 - **Minutes, not seconds.** Answers, tables and CSV files show minutes. Python converts whatever the SQL leaves in seconds.
@@ -157,14 +157,15 @@ GitHub Actions runs ruff and the tests on every push. The Docker image is built 
 pip install -r requirements-dev.txt pre-commit
 pre-commit install                          # gitleaks scan before each commit
 python -m ruff check .
-python -m pytest                            # 313 tests, offline
+python -m pytest                            # 317 tests, offline
 python scripts/eval_text_to_sql.py          # offline: every reference query still runs
 ```
 
 The tests mock every LLM call and block outside connections. `test_pipeline.py`, `scripts/red_team.py`
-and `scripts/eval_text_to_sql.py --live` call the real LLM and spend quota.
+and `scripts/eval_text_to_sql.py --live` call the real LLM and spend quota. If the quota runs out during the
+eval, `--live --retry-errors` asks again only the questions that got no answer.
 
-Of the 313, 7 are Spark tests: they need `requirements-spark.txt` and Java 17 or newer ([details](docs/deep-dive.md#spark-mirror)).
+Of the 317, 7 are Spark tests: they need `requirements-spark.txt` and Java 17 or newer ([details](docs/deep-dive.md#spark-mirror)).
 
 ## How it works
 
@@ -189,8 +190,6 @@ The [technical deep dive](docs/deep-dive.md) follows a question from the raw exp
 - **Empty in the feed:** platform, direction, wheelchair access and cancellations (0 on every row). The
   assistant declines or says so, and answers platform questions at station level.
 - **Small eval.** I wrote both the 41 questions and the prompt.
-- **Quiet groups can go missing.** The model sometimes applies the 100-stop minimum, meant for rankings, to a
-  plain list. It is the one failure of the [last eval](docs/deep-dive.md#evaluation).
 - **No CTE.** A `WITH ... SELECT` query is refused and the model is asked again.
 - **The figure check is a heuristic.** Some wrong numbers get through ([known gaps](docs/deep-dive.md#figure-check)).
 - **English refusals.** A question the data can't answer gets a reply that starts in English, even when it

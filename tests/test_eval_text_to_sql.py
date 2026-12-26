@@ -248,6 +248,92 @@ def test_a_run_with_errors_is_reported_as_incomplete_and_exits_2(tiny_db, monkey
     assert "## Errors (not measured)" in report and "avg_namur: LLM error" in report
 
 
+def test_retry_errors_asks_only_the_unanswered_questions(tiny_db, monkeypatch, tmp_path):
+    import eval_text_to_sql
+
+    wrong = {**CASE, "id": "wrong", "question": "Wrong one?"}
+    monkeypatch.setattr(eval_text_to_sql, "load_golden", lambda: [CASE, wrong, NO_QUERY_CASE])
+    monkeypatch.setattr(eval_text_to_sql, "REPORT_PATH", tmp_path / "eval.md")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    asked = []
+    quota_spent = True
+
+    def generate(question):
+        asked.append(question)
+        if question == CASE["question"] and quota_spent:
+            raise llm_client.LLMRateLimitError("requests per day (RPD)")
+        return "NO_QUERY: no data", "groq · test-model"
+
+    monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", generate)
+    assert main(["--live"]) == 2
+
+    # Another provider would mix two evals under one score.
+    with pytest.raises(SystemExit):
+        main(["--live", "--retry-errors", "--provider", "sambanova"])
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    with monkeypatch.context() as m, pytest.raises(SystemExit):  # so would another model
+        m.setattr(config, "GROQ_MODEL", "another-model")
+        main(["--live", "--retry-errors"])
+
+    asked.clear()
+    quota_spent = False
+    assert main(["--live", "--retry-errors"]) == 0
+    assert asked == [CASE["question"]]  # neither the pass nor the wrong answer
+    report = (tmp_path / "eval.md").read_text(encoding="utf-8")
+    assert "| All cases | 1/3 (33%) |" in report
+    assert "questions left unanswered asked again on" in report and "Incomplete" not in report
+
+    with pytest.raises(SystemExit):  # nothing left to ask
+        main(["--live", "--retry-errors"])
+    with pytest.raises(SystemExit):  # offline makes no LLM call, so there is nothing to retry
+        main(["--retry-errors"])
+
+
+def test_retry_errors_scores_kept_sql_on_the_current_data(tiny_db, monkeypatch, tmp_path):
+    import eval_text_to_sql
+
+    monkeypatch.setattr(eval_text_to_sql, "load_golden", lambda: [CASE, NO_QUERY_CASE])
+    monkeypatch.setattr(eval_text_to_sql, "REPORT_PATH", tmp_path / "eval.md")
+    monkeypatch.setattr(config, "LLM_PROVIDER", "groq")
+    # Right only as long as no Namur delay reaches 200 s.
+    lucky = CASE["reference_sql"] + " AND delay_seconds < 200;"
+
+    def first_pass(question):
+        if question == NO_QUERY_CASE["question"]:
+            raise llm_client.LLMRateLimitError("requests per day (RPD)")
+        return lucky, "groq · test-model"
+
+    monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", first_pass)
+    assert main(["--live"]) == 2
+    assert "| avg_namur | no | pass |" in (tmp_path / "eval.md").read_text(encoding="utf-8")
+
+    conn = sqlite3.connect(tiny_db)
+    conn.execute("INSERT INTO liveboard_records VALUES ('Namur', 600)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(eval_text_to_sql.engine, "generate_sql", _says("NO_QUERY: no weather"))
+    assert main(["--live", "--retry-errors"]) == 0
+    assert "| avg_namur | no | fail |" in (tmp_path / "eval.md").read_text(encoding="utf-8")
+
+
+def test_retry_errors_needs_a_saved_run(monkeypatch, tmp_path, capsys):
+    import eval_text_to_sql
+
+    monkeypatch.setattr(eval_text_to_sql, "REPORT_PATH", tmp_path / "eval.md")
+    with pytest.raises(SystemExit):
+        main(["--live", "--retry-errors"])
+    assert "no saved run to retry" in capsys.readouterr().err
+
+
+def test_in_auto_mode_a_changed_model_changes_the_fingerprint(monkeypatch):
+    from eval_text_to_sql import _inputs_sha
+
+    monkeypatch.setattr(config, "LLM_PROVIDER", "auto")
+    before = _inputs_sha([CASE])
+    monkeypatch.setattr(config, "GROQ_MODEL", "another-model")
+    assert _inputs_sha([CASE]) != before
+
+
 def test_a_run_where_nothing_answered_shows_no_percentage(tiny_db):
     def down(question):
         raise llm_client.LLMConnectionError("down")
