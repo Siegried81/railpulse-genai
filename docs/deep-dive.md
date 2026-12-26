@@ -183,8 +183,8 @@ comes second because its free quota is separate: a Groq limit doesn't spend paid
 carries the name of the model that wrote it.
 
 **Quotas.** Groq's free tier allows 8K tokens a minute, 200,000 tokens a day and 100 requests a day on
-`gpt-oss-120b` (checked 2026-12-23). The SQL prompt is about 3.9K tokens (3,966 measured on one question,
-2026-12-24). With the second call, that makes about 40 questions a day. The daily cap is per account, so
+`gpt-oss-120b` (checked 2026-12-23). The SQL prompt is about 4K tokens (4,006 to 4,021 over the 41 eval
+questions, 2026-12-26). With the second call, that makes about 40 questions a day. The daily cap is per account, so
 `GROQ_API_KEY_2`, `_3` and so on add capacity only when they come from other accounts.
 
 **Waiting.** On a rate limit the app waits as long as the provider asks, 30 s at most per step. A spent daily
@@ -210,25 +210,28 @@ same number of rows and every reference column, with numbers within 0.05. Extra 
 counts only when the question asks for one.
 
 Of the 41 questions, 36 have a reference query and 5 must be declined with `NO_QUERY`. Without `--live`, the
-script only checks that the reference queries still run, with no LLM call. With it, a full run costs about 166K Groq tokens, most of a day's cap.
+script only checks that the reference queries still run, with no LLM call. With it, a full run costs about 168K Groq tokens, most of a day's cap.
 
-Score on Groq `gpt-oss-120b`, 2026-12-24 ([report](../reports/eval_text_to_sql.md)):
+Score on Groq `gpt-oss-120b`, 2026-12-26 ([report](../reports/eval_text_to_sql.md)):
 
 | Questions | Passed |
 |---|---|
-| All | 40/41 |
-| Not in the prompt's examples | 33/34 |
+| All | 41/41 |
+| Not in the prompt's examples | 34/34 |
 
-The miss is "average delay for each hour of the day". The model applied the 100-stop minimum, meant for
-rankings, to a plain list, and dropped 23:00 (56 stops).
+Groq's quota ran out before the end, so this score took four passes on the same day. The first got 37 answers, and
+`--retry-errors` asked again only the 4 questions left without one. It scores the kept SQL again, never
+repeats a wrong answer, and refuses to start if the prompt, the questions, the provider or its model changed.
 
-Two earlier runs led to a fix:
+Three earlier runs led to a fix:
 
 - **"2/40".** Groq had refused 38 calls for quota, and the eval counted them as wrong. A question the model never
   answered is now "not measured" and stays out of the score.
 - **39/40.** The prompt read "the most delays" as a count of delayed stops, which follows traffic: S trains came
   first with 21,763 delayed stops out of 34,499. It now means the highest average delay, with at least 100 stops,
   and the next run gave 40/40.
+- **40/41.** For "average delay for each hour of the day", the model applied the 100-stop minimum, meant for
+  rankings, to a plain list, and dropped 23:00 (56 stops). The prompt now keeps every group in a plain list.
 
 I wrote both the questions and the prompt, so read the score as a regression test, not as a promise on any
 question.

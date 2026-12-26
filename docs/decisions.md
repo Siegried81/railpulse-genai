@@ -140,3 +140,12 @@ organization. stderr is there for hosts where the file can't be read. A 401 is n
 can quote part of the key.
 
 **Revisit if** the operator can't read stderr where the app runs.
+
+## 2026-12-26: an eval cut short by the quota can be completed
+
+A score no longer has to come from one pass. `--retry-errors` keeps every answer of the saved run, scores its
+SQL again, and asks only the questions that got no answer. A wrong answer is never asked again: that would raise the score by
+retrying. The script refuses if the prompt, the golden set, the provider or its model changed, and the report
+dates each pass.
+
+**Revisit if** a full run fits in the quota again.

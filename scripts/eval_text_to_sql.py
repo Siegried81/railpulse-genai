@@ -5,6 +5,7 @@ Usage:
     python scripts/eval_text_to_sql.py                 # offline: checks the golden set itself
     python scripts/eval_text_to_sql.py --live          # calls the configured LLM (spends quota)
     python scripts/eval_text_to_sql.py --live --provider groq --pause 2
+    python scripts/eval_text_to_sql.py --live --provider groq --retry-errors
 
 For every case in evals/text_to_sql_golden.json, the generated SQL and the
 reference SQL are both run through db.execute_query (guardrails, read-only
@@ -34,12 +35,19 @@ nothing was measured, so it counts in neither column and the accuracy is
 computed on measured cases only. A first live run scored 38 quota errors as
 wrong answers and printed "2/40 (5%)", a figure about Groq's daily token
 limit, not about the SQL. A run with any error is reported as incomplete.
+
+--retry-errors completes such a run: it keeps every answer of the saved report,
+scores its SQL again, and asks only the questions that got no answer. A wrong answer is
+never asked again, since that would raise the score by retrying. It refuses to
+start if the prompt, the golden set, the provider or its model changed since the
+saved run, and the report gives the date of each pass.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import sys
 import time
@@ -50,6 +58,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
 from app import config, db, engine, llm_client  # noqa: E402
+from app.prompts import TEXT_TO_SQL_SYSTEM_PROMPT  # noqa: E402
 from app.sql_utils import rows_in_minutes  # noqa: E402
 
 GOLDEN_PATH = BASE_DIR / "evals" / "text_to_sql_golden.json"
@@ -225,7 +234,7 @@ def render_report(results: list[dict], summary: dict, provider: str, models: lis
     ]
     failures = [r for r in results if r["status"] == "fail"]
     if not failures:
-        lines.append("None.")
+        lines += ["None.", ""]
     for r in failures:
         lines += [
             f"### {r['id']}",
@@ -249,16 +258,60 @@ def render_report(results: list[dict], summary: dict, provider: str, models: lis
     return "\n".join(lines) + "\n"
 
 
+def _inputs_sha(cases: list[dict]) -> str:
+    """Fingerprint of what a score depends on, so --retry-errors never mixes two different evals."""
+    provider = config.LLM_PROVIDER
+    # model_of("auto") gives the provider order, not the models behind it.
+    models = [llm_client.model_of(p) for p in (config.AUTO_PROVIDER_ORDER if provider == "auto" else [provider])]
+    inputs = json.dumps([provider, models, TEXT_TO_SQL_SYSTEM_PROMPT, cases])
+    return hashlib.sha256(inputs.encode("utf-8")).hexdigest()[:12]
+
+
+def _save_run(json_text: str, report: str) -> None:
+    """Replace the saved run and its report without ever leaving a half-written file.
+
+    --retry-errors reads the JSON back, so losing it loses answers that cost
+    quota. Both files are written in full beside their target first, and the
+    JSON goes live before the report: the report never shows a score that the
+    saved run does not hold.
+    """
+    json_path = REPORT_PATH.with_suffix(".json")
+    drafts = [(path.with_name(path.name + ".tmp"), path) for path in (json_path, REPORT_PATH)]
+    for (draft, _), text in zip(drafts, (json_text, report)):
+        draft.write_text(text, encoding="utf-8")
+    for draft, path in drafts:
+        draft.replace(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--live", action="store_true", help="call the LLM (spends API quota)")
     parser.add_argument("--provider", help="override LLM_PROVIDER for this run, e.g. groq")
     parser.add_argument("--pause", type=float, default=0.0, help="seconds to wait between live questions")
+    parser.add_argument(
+        "--retry-errors", action="store_true", help="with --live: ask again only the saved report's unanswered questions"
+    )
     args = parser.parse_args(argv)
+    if args.retry_errors and not args.live:
+        parser.error("--retry-errors needs --live")
 
     cases = load_golden()
     if args.provider:
         config.LLM_PROVIDER = args.provider
+
+    json_path = REPORT_PATH.with_suffix(".json")
+    answered, run_on = {}, []
+    if args.retry_errors:
+        saved_text = json_path.read_text(encoding="utf-8") if json_path.exists() else "{}"
+        saved = json.loads(saved_text)
+        if "inputs_sha" not in saved:
+            parser.error(f"no saved run to retry in {json_path}")
+        if saved["inputs_sha"] != _inputs_sha(cases):
+            parser.error("the prompt, the golden set, the provider or its model changed since the saved run: run --live in full")
+        answered = {r["id"]: r for r in saved["results"] if r["status"] != "error"}
+        run_on = saved["run_on"]
+        if len(answered) == len(cases):
+            parser.error("every question of the saved run got an answer: nothing to retry")
 
     if args.live:
         def generate(question):
@@ -274,7 +327,9 @@ def main(argv: list[str] | None = None) -> int:
 
     results = []
     for case in cases:
-        r = evaluate_case(case, generate)
+        kept = answered.get(case["id"])
+        # Kept SQL is scored again, at no quota cost, so every verdict comes from today's code and database.
+        r = evaluate_case(case, (lambda _: (kept["sql"], kept["by"])) if kept else generate)
         results.append(r)
         print(f"{r['status'].upper():5}  {r['id']}  {r['reason'][:200]}")
 
@@ -283,11 +338,17 @@ def main(argv: list[str] | None = None) -> int:
           f" | in few-shot: {_pct(summary['in_few_shot'])}")
 
     if args.live:
+        if args.retry_errors and json_path.read_text(encoding="utf-8") != saved_text:
+            parser.error("another run saved its results in the meantime: nothing written, start --retry-errors again")
         models = sorted({r["by"] for r in results if r.get("by")})
-        when = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
-        REPORT_PATH.write_text(render_report(results, summary, config.LLM_PROVIDER, models, when), encoding="utf-8")
-        (REPORT_PATH.with_suffix(".json")).write_text(
-            json.dumps({"summary": summary, "results": results}, indent=2, ensure_ascii=False), encoding="utf-8"
+        run_on = [*run_on, dt.datetime.now().strftime("%Y-%m-%d %H:%M")]
+        when = run_on[0]
+        if len(run_on) > 1:
+            when += f" (questions left unanswered asked again on {', '.join(run_on[1:])})"
+        saved = {"run_on": run_on, "inputs_sha": _inputs_sha(cases), "summary": summary, "results": results}
+        _save_run(
+            json.dumps(saved, indent=2, ensure_ascii=False),
+            render_report(results, summary, config.LLM_PROVIDER, models, when),
         )
         print(f"Report written to {REPORT_PATH}")
         # Exit 2 flags an incomplete run so a script cannot read it as a score.

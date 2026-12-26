@@ -1,12 +1,19 @@
 {
+  "run_on": [
+    "2026-12-26 15:57",
+    "2026-12-26 16:20",
+    "2026-12-26 17:20",
+    "2026-12-26 17:50"
+  ],
+  "inputs_sha": "052030cdb70c",
   "summary": {
     "all": {
-      "passed": 40,
+      "passed": 41,
       "measured": 41,
       "errors": 0
     },
     "not_in_few_shot": {
-      "passed": 33,
+      "passed": 34,
       "measured": 34,
       "errors": 0
     },
@@ -75,7 +82,7 @@
       "id": "count_per_severity",
       "question": "How many stop events are there in each delay severity category?",
       "in_few_shot": false,
-      "sql": "SELECT \"Delay Severity\", COUNT(*) AS count FROM liveboard_records GROUP BY \"Delay Severity\";",
+      "sql": "SELECT \"Delay Severity\", COUNT(*) AS event_count FROM liveboard_records GROUP BY \"Delay Severity\";",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -102,7 +109,7 @@
       "id": "worst_weekday",
       "question": "Which day of the week has the highest average delay?",
       "in_few_shot": false,
-      "sql": "SELECT day_of_week, AVG(delay_seconds) / 60.0 AS avg_delay_minutes FROM liveboard_records GROUP BY day_of_week ORDER BY avg_delay_minutes DESC LIMIT 1;",
+      "sql": "SELECT day_of_week, AVG(delay_seconds) / 60.0 AS avg_delay_minutes, COUNT(*) AS sample_size FROM liveboard_records GROUP BY day_of_week HAVING COUNT(*) >= 100 ORDER BY avg_delay_minutes DESC LIMIT 1;",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -120,10 +127,10 @@
       "id": "avg_per_hour",
       "question": "What is the average delay in minutes for each hour of the day?",
       "in_few_shot": false,
-      "sql": "SELECT \"Hour\", AVG(delay_seconds) / 60.0 AS avg_delay_minutes, COUNT(*) AS sample_size FROM liveboard_records GROUP BY \"Hour\" HAVING COUNT(*) >= 100 ORDER BY \"Hour\" LIMIT 24;",
+      "sql": "SELECT \"Hour\", AVG(delay_seconds) / 60.0 AS avg_delay_minutes FROM liveboard_records GROUP BY \"Hour\" ORDER BY \"Hour\" LIMIT 24;",
       "by": "groq · openai/gpt-oss-120b",
-      "status": "fail",
-      "reason": "21 rows, expected 22"
+      "status": "pass",
+      "reason": ""
     },
     {
       "id": "worst5_stations",
@@ -201,7 +208,7 @@
       "id": "on_time_bxl_midi",
       "question": "What percentage of stop events at Bruxelles-Midi were on time?",
       "in_few_shot": false,
-      "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN \"Delay Severity\" = 'On Time (<2min)' THEN 1 ELSE 0 END) / COUNT(*), 1) AS on_time_rate_pct FROM liveboard_records WHERE \"Stations Name\" = 'Bruxelles-Midi';",
+      "sql": "SELECT ROUND(100.0 * SUM(CASE WHEN \"Delay Severity\" = 'On Time (<2min)' THEN 1 ELSE 0 END) / COUNT(*), 1) AS on_time_pct FROM liveboard_records WHERE \"Stations Name\" = 'Bruxelles-Midi';",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -210,7 +217,7 @@
       "id": "compare_two_brussels",
       "question": "Compare the average delay in minutes between Bruxelles-Central and Bruxelles-Midi.",
       "in_few_shot": true,
-      "sql": "SELECT \"Stations Name\", AVG(delay_seconds) / 60.0 AS avg_delay_minutes FROM liveboard_records WHERE \"Stations Name\" IN ('Bruxelles-Central', 'Bruxelles-Midi') GROUP BY \"Stations Name\";",
+      "sql": "SELECT \"Stations Name\", AVG(delay_seconds) / 60.0 AS avg_delay_minutes FROM liveboard_records WHERE \"Stations Name\" IN ('Bruxelles-Central', 'Bruxelles-Midi') GROUP BY \"Stations Name\" LIMIT 20;",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -228,7 +235,7 @@
       "id": "gand_morning_peak",
       "question": "How many stop events were scheduled at Gand-Saint-Pierre in hours 7, 8 and 9?",
       "in_few_shot": false,
-      "sql": "SELECT COUNT(*) AS stop_events FROM liveboard_records WHERE \"Stations Name\" = 'Gand-Saint-Pierre' AND \"Hour\" IN (7,8,9);",
+      "sql": "SELECT COUNT(*) AS stop_events_count FROM liveboard_records WHERE \"Stations Name\" = 'Gand-Saint-Pierre' AND \"Hour\" IN (7,8,9);",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -345,7 +352,7 @@
       "id": "no_direction",
       "question": "Which direction has the most delayed trains?",
       "in_few_shot": true,
-      "sql": "NO_QUERY: direction data is unavailable in this dataset.",
+      "sql": "NO_QUERY: direction-level data is unavailable in this system (the column is empty for all records)",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -354,7 +361,7 @@
       "id": "no_wheelchair",
       "question": "Which stations offer step-free wheelchair access?",
       "in_few_shot": true,
-      "sql": "NO_QUERY: wheelchair boarding data is unpopulated in this dataset and cannot be reliably answered.",
+      "sql": "NO_QUERY: wheelchair boarding data is unpopulated in this feed, cannot determine step-free access.",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -363,7 +370,7 @@
       "id": "clock_time_filter",
       "question": "How many stop events were scheduled at 17:30 or later on 2026-08-06?",
       "in_few_shot": false,
-      "sql": "SELECT COUNT(*) AS stop_event_count FROM liveboard_records WHERE \"Scheduled Date\" = '2026-08-06' AND substr(scheduled_time, 12, 5) >= '17:30';",
+      "sql": "SELECT COUNT(*) AS stop_events_count FROM liveboard_records WHERE \"Scheduled Date\" = '2026-08-06' AND substr(scheduled_time, 12, 5) >= '17:30';",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
@@ -372,7 +379,7 @@
       "id": "no_ticket_price",
       "question": "How much does a ticket from Bruxelles-Central to Anvers-Central cost?",
       "in_few_shot": false,
-      "sql": "NO_QUERY: ticket cost information is not available in the dataset.",
+      "sql": "NO_QUERY: ticket cost information is not available in the database.",
       "by": "groq · openai/gpt-oss-120b",
       "status": "pass",
       "reason": ""
