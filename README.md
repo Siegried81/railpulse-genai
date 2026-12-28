@@ -9,6 +9,7 @@ get an answer backed by SQL plus a short recommendation.
 - **Stack:** Python, SQLite, Streamlit, FastAPI, and an LLM from Groq, SambaNova or OpenRouter (free tiers), DeepSeek (paid) or Ollama (local)
 - **Data:** 99,014 train stops from 2026-07-27 to 2026-08-07, exported from my [Power BI dashboard](https://github.com/Siegried81/railpulse_power-bi) (a copy is in [`powerbi/railpulse.pbix`](powerbi/railpulse.pbix)), itself fed by my Azure pipeline
 - **Live demo:** chat on [Streamlit](https://railpulse-genai.streamlit.app/) or [Render](https://railpulse-genai-1.onrender.com/), HTTP API on [Render](https://railpulse-genai-api.onrender.com/docs) (`/ask` needs a key). The first request after a quiet spell takes about 50 s.
+- **Docker image:** [`siegried/railpulse-genai`](https://hub.docker.com/r/siegried/railpulse-genai) (chat only)
 
 ## Features
 
