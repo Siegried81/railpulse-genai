@@ -1,9 +1,9 @@
 requests==2.34.2
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 pandas==3.1.2
-streamlit==1.68.0
-fastapi==0.168.3
+streamlit==1.69.0
+fastapi==0.170.3
 uvicorn==0.58.0
 # Not imported here: floors on what fastapi and streamlit pull in, their first releases without known CVEs.
 starlette>=1.11.2
-python-multipart>=0.0.36
+python-multipart>=0.0.37
